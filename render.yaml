@@ -1,0 +1,26 @@
+# One-click hosting on Render (render.com): New > Blueprint > pick this repository.
+# Render asks for the two API keys below; they are stored on Render, never in this repo.
+services:
+  - type: web
+    name: techx-pocketpay
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    # ONE worker: the demo keeps its SQLite database and live rule changes inside one process.
+    startCommand: gunicorn app:app --workers 1 --threads 8 --timeout 120 --bind 0.0.0.0:$PORT
+    healthCheckPath: /api/rules
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: GROQ_API_KEY
+        sync: false          # you paste it in the Render dashboard
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TICKET_SIGNING_SECRET
+        generateValue: true  # a fresh random secret, not the demo one
+      - key: LLM_ORDER
+        value: groq70,groq8,gemini   # no Ollama: it only runs on your own computer
+      - key: USE_OFFLINE_ANALYZER
+        value: "true"
+      - key: AI_MODE
+        value: council

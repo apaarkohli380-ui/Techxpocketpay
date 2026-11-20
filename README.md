@@ -104,6 +104,16 @@ python cli.py --demo
 
 The app works with **no API keys at all**: it uses the offline analyzer. Add at least one provider below for real AI. The short version, plus next steps, is in [LLM_API_GUIDE.md](LLM_API_GUIDE.md).
 
+### Host it online (anyone can open it)
+The repo includes [render.yaml](render.yaml), so Render can host it for free:
+1. Sign in at render.com with GitHub, then **New → Blueprint** and pick this repository.
+2. Paste your `GROQ_API_KEY` and `GEMINI_API_KEY` when Render asks. They are stored on Render, never in this repo.
+3. Press **Apply**. After a few minutes you get a public link like `https://techx-pocketpay.onrender.com`.
+
+Notes: the free plan sleeps after 15 minutes without visitors (the first visit then takes about a minute), and
+the demo data resets on each restart. Ollama is not used online because it runs only on your own computer.
+Anyone with the link can use your API quota, so use free-tier keys and turn the service off after judging.
+
 ---
 
 ## 3. API setup (free providers)

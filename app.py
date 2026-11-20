@@ -302,8 +302,14 @@ def ai_mode():
     return providers()
 
 
+# Create the demo database on first start (or after an upgrade). Runs on import, so it also works when a
+# hosting service starts the app with gunicorn instead of "python app.py".
+if not config.DB_PATH.exists() or db.schema_outdated():
+    seed.seed()
+
 if __name__ == "__main__":
-    if not config.DB_PATH.exists() or db.schema_outdated():
-        seed.seed()          # first run, or a database from an older version of PocketPay
-    print("PocketPay running on http://localhost:8501")
-    app.run(host="127.0.0.1", port=8501, debug=False, threaded=True)
+    import os
+    port = int(os.getenv("PORT", "8501"))
+    host = os.getenv("HOST", "127.0.0.1")       # a host sets HOST=0.0.0.0; locally it stays private
+    print(f"PocketPay running on http://localhost:{port}")
+    app.run(host=host, port=port, debug=False, threaded=True)
