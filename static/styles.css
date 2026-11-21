@@ -987,3 +987,24 @@ ul.plain { margin: 0; padding-left: 16px; font-size: 14px; } .muted { color: var
 
 .g-facts { display: flex; flex-direction: column; gap: 8px; } .g-facts small { display: block; color: var(--muted); font-size: 12px; }
 .g-facts b { font-weight: 500; } .break { word-break: break-all; }
+
+/* step by step as a flowchart */
+.flow { display: flex; flex-direction: column; align-items: stretch; }
+.farrow { align-self: center; width: 2px; height: 14px; background: var(--line-2); position: relative; }
+.farrow::after { content: ""; position: absolute; left: -4px; bottom: -2px; border: 5px solid transparent; border-top-color: var(--line-2); border-bottom: 0; }
+.fnode { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); transition: border-color var(--fast), box-shadow var(--fast); }
+.fnode:hover { border-color: var(--line-2); box-shadow: var(--shadow); }
+.fnode > summary { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 8px 12px; cursor: pointer; list-style: none; }
+.fnode > summary::-webkit-details-marker { display: none; }
+.fic { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--raised); color: var(--muted); }
+.fnode.fs-ai .fic { color: var(--accent); background: var(--accent-l); } .fnode.fs-after .fic { color: var(--green); background: var(--green-l); }
+.fmain { min-width: 0; } .fmain b { display: block; font-weight: 500; font-size: 15px; line-height: 20px; }
+.fsum { display: block; font-size: 13px; line-height: 18px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fnode.bad .fsum { color: var(--red); } .fnode.warn .fsum { color: var(--amber); } .fnode.good .fsum { color: var(--green); }
+.fnode.bad { border-color: rgba(185, 28, 28, .35); } .fnode.good { border-color: rgba(21, 128, 61, .3); }
+.fchips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.fchip { font-size: 12px; line-height: 18px; padding: 0 6px; border-radius: 4px; background: var(--raised); color: var(--ink-2); }
+.fchip.warn { background: var(--amber-l); color: var(--amber); }
+.fcount { font: 400 11px var(--mono); color: var(--muted); min-width: 16px; text-align: right; }
+.fnode[open] > summary { border-bottom: 1px solid var(--line); }
+.fdetail { padding: 8px 12px 4px; margin: 0; }

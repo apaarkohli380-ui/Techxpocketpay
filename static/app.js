@@ -145,7 +145,8 @@ const FRIENDLY = [
   [/^OVERVIEW ADDED LATER/, "Summary will be added later"], [/^COUNCIL SITS/, "Council sits (advisory only)"],
   [/^AI ADVISORY OPINION/, "Council gave an advisory opinion"], [/^COUNCIL LEAD/, "Lead AI plans first (may use tools)"], [/^CHECK lookalike/, "Checked for a fake vendor name"],
   [/^CHECK split/, "Added up recent payments to this person"], [/^CHECK which approvals/, "Worked out who must approve"],
-  [/^WAITING FOR GUARDIAN/, "Waiting for the guardian"], [/^REJECTED:/, "Refused and logged"], [/^AI OVERVIEW/, "AI wrote the summary"], [/^SMART MODE: CALLING/, "Asked the other AIs for a second opinion"],
+  [/^WAITING FOR GUARDIAN/, "Waiting for the guardian"], [/^CHECK weekly budget/, "Checked the weekly budget"],
+  [/^METRICS/, "Measured time, tokens and cost"], [/^NOT WAITING/, "Big models agree: didn't wait"], [/^REJECTED:/, "Refused and logged"], [/^AI OVERVIEW/, "AI wrote the summary"], [/^SMART MODE: CALLING/, "Asked the other AIs for a second opinion"],
   [/^SMART MODE: ONE/, "One AI answer was enough"], [/^COUNCIL MEMBER SKIPPED/, "An AI wasn't available"], [/^LOOP CAP/, "AI step limit reached"],
 ];
 const friendly = (t) => (FRIENDLY.find(([re]) => re.test(t)) || [null, t])[1];
@@ -160,6 +161,88 @@ function stepHTML(e, i) {
     <details><summary><span class="ttl">${esc(friendly(e.title))}</span><span class="tag-${e.kind.toLowerCase()}">${esc(e.kind)}</span></summary>
       <div class="det"><code>${esc(e.title)}</code><br>${esc(e.detail)}</div>${extra}</details></li>`;
 }
+
+// ---------- "Step by step" as a short flowchart: steps grouped into stages, linked by arrows ----------
+const STAGE = {
+  in: { t: "Payment received", k: "CODE", i: "info" },
+  check: { t: "Checked the input", k: "CODE", i: "shield" },
+  facts: { t: "Gathered the facts", k: "CODE", i: "link" },
+  ai: { t: "AI council gave an opinion", k: "AI", i: "chat" },
+  rules: { t: "Rules decided", k: "CODE", i: "sliders" },
+  out: { t: "Saved the result", k: "CODE", i: "check" },
+  after: { t: "Afterwards", k: "HUMAN", i: "user" },
+};
+const FACT_NAME = [[/get_transaction_context/, "history"], [/verify_campus_recipient/, "recipient"], [/lookalike/, "fake-vendor check"],
+  [/split/, "split total"], [/approvals/, "who approves"], [/budget/, "budget"], [/inspect_link/, "link"], [/verify_ticket/, "ticket QR"],
+  [/lookup_slang/, "slang"]];
+function stageOf(e) {
+  const t = e.title;
+  if (/^(TRIGGER|DUPLICATE|SEEDED)/.test(t)) return "in";
+  if (/^(VALIDATE|SCHEMA)/.test(t)) return "check";
+  if (/^GUARD/.test(t)) return "rules";
+  if (/^STATE /.test(t)) return ["agent", undefined].includes(e.data?.actor) ? "out" : "after";
+  if (e.kind === "HUMAN" || /^REJECTED/.test(t)) return "after";
+  if (/^(WRITE REFUSED|PAUSED|WAITING FOR GUARDIAN|SCAM ALERT|METRICS)/.test(t)) return "out";
+  if (/^(TOOL |CHECK )/.test(t) && !/lookup_slang|inspect_link/.test(t) || /^TOOL (get_|verify_|inspect_link\(\))/.test(t)) return "facts";
+  return "ai";
+}
+const isWarn = (d) => /timeout|timed out|imitates|-> over|over the weekly|must approve|not found|blocklist True|password form True|FAILED|refused/i.test(d || "");
+function stageSummary(key, items, v) {
+  const c = v.case, t = v.txn;
+  if (key === "in") return `${aed(t.amount_aed)} from ${t.sender} to ${t.recipient || "(no recipient)"}`;
+  if (key === "check") {
+    const d = items[0]?.data || {};
+    if (d.injection) return { text: "Blocked: the message tried to give orders to the AI", tone: "bad" };
+    return `Input OK${(d.urls || []).length ? ` · ${d.urls.length} link${d.urls.length > 1 ? "s" : ""} found` : ""}${d.hidden_chars ? ` · ${d.hidden_chars} hidden characters removed` : ""}`;
+  }
+  if (key === "facts") {
+    return { chips: items.map((e) => ({ name: (FACT_NAME.find(([re]) => re.test(e.title)) || [null, friendly(e.title)])[1], warn: isWarn(e.detail) })) };
+  }
+  if (key === "ai") {
+    const ai = c.ai;
+    if (!ai) return items.some((e) => /SKIPPED/.test(e.title)) ? "AI not used (not needed, or it never saw a risky message)" : "No AI answer: the safe default was used";
+    const votes = (ai.votes || []).map((x) => `${x.model.replace(/ GPT-OSS 120B| Flash/, "")} ${x.risk_level}`).join(" · ");
+    return { text: `${votes ? votes + " → " : ""}${ai.risk_level} risk, ${Math.round(ai.confidence * 100)}% sure${ai.advisory ? " (advice only)" : ""}`,
+      tone: ai.risk_level === "high" ? "bad" : ai.risk_level === "medium" ? "warn" : "" };
+  }
+  if (key === "rules") {
+    const g = items[0], checks = g?.data?.checks || [];
+    const flagged = checks.filter((x) => !x.ok).length;
+    const dec = (g.title.split("->")[1] || "").trim();
+    return { text: `${{ CLEAR: "Clear", HOLD_FOR_CONFIRMATION: "Hold", ESCALATE: "Escalate" }[dec] || dec} · ${checks.length} rules checked${flagged ? `, ${flagged} flagged` : ", all passed"}`,
+      tone: dec === "ESCALATE" ? "bad" : dec === "CLEAR" ? "good" : "warn" };
+  }
+  if (key === "out") {
+    const st = items.filter((e) => /^STATE /.test(e.title)).pop();
+    const to = st ? st.title.split("->")[1].trim() : c.state;
+    const m = items.find((e) => /^METRICS/.test(e.title))?.data;
+    const extra = items.some((e) => /SCAM ALERT/.test(e.title)) ? " · other students warned" : "";
+    return `Saved as ${STATE[to]?.label || to}${extra}${m ? ` · ${m.latency_s} s` : ""}`;
+  }
+  return items.map((e) => /^REJECTED/.test(e.title) ? `refused: ${e.title.replace("REJECTED: ", "")}`
+    : `${(e.data?.who || e.data?.actor || "")} → ${STATE[e.title.split("->")[1]?.trim()]?.label || e.title}`).join(" · ");
+}
+function flowHTML(v) {
+  const groups = [];
+  v.log.forEach((e) => {
+    const key = stageOf(e);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) last.items.push(e); else groups.push({ key, items: [e] });
+  });
+  return `<div class="flow">${groups.map((g, i) => {
+    const st = STAGE[g.key], s = stageSummary(g.key, g.items, v);
+    const sum = typeof s === "string" ? { text: s } : s;
+    const body = sum.chips ? `<span class="fchips">${sum.chips.map((c) => `<span class="fchip ${c.warn ? "warn" : ""}">${c.warn ? "!" : "✓"} ${esc(c.name)}</span>`).join("")}</span>`
+      : `<span class="fsum">${esc(sum.text)}</span>`;
+    return `${i ? `<div class="farrow" aria-hidden="true"></div>` : ""}
+      <details class="fnode fs-${g.key} ${sum.tone || ""}"><summary>
+        <span class="fic">${ico(st.i)}</span>
+        <span class="fmain"><b>${esc(st.t)}</b>${body}</span>
+        <span class="tag-${st.k.toLowerCase()}">${st.k}</span><span class="fcount">${g.items.length}</span></summary>
+        <ol class="timeline fdetail">${g.items.map(stepHTML).join("")}</ol></details>`;
+  }).join("")}</div>`;
+}
+
 const checkLi = (c) => `<li class="${c.ok ? "ok" : "no"}"><span class="ck">${c.ok ? "✓" : "!"}</span><span><b>${esc(c.rule)}:</b> ${esc(c.result)}</span></li>`;
 
 const TIPS = [
@@ -225,7 +308,7 @@ function renderResult(v, fresh = true) {
     </div>
     ${tipsHTML(c)}
     ${ask}${approvalNote(c)}
-    <div class="tabs2"><button class="${ai ? "active" : ""}" data-p="chamber">AI council</button><button class="${ai ? "" : "active"}" data-p="sum">Summary</button><button data-p="log">Step by step (${v.log.length})</button></div>
+    <div class="tabs2"><button class="${ai ? "active" : ""}" data-p="chamber">AI council</button><button class="${ai ? "" : "active"}" data-p="sum">Summary</button><button data-p="log">Step by step</button></div>
     <div data-pane="chamber" ${ai ? "" : "hidden"}>${chamberHTML(v)}</div>
     <div data-pane="sum" ${ai ? "hidden" : ""}>
       <div class="sum-grid">${aiBox}
@@ -235,7 +318,7 @@ function renderResult(v, fresh = true) {
       ${tip ? `<div class="tip"><b>Safety tip:</b> ${esc(tip[1])}</div>` : ""}
       <details class="more fold"><summary>What if the rules were different?</summary><div>${whatIfHTML(c, checks)}</div></details>
     </div>
-    <div data-pane="log" hidden><ol class="timeline">${v.log.map(stepHTML).join("")}</ol></div>`;
+    <div data-pane="log" hidden>${flowHTML(v)}<p class="hint" style="margin:10px 0 0">Click a stage to see its ${v.log.length} detailed steps.</p></div>`;
 
   $$("#result .tabs2 button").forEach((b) => b.addEventListener("click", () => {
     $$("#result .tabs2 button").forEach((x) => x.classList.toggle("active", x === b));
