@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS cases (
     student_message TEXT, retriggers INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT,
     active INTEGER DEFAULT 1,                  -- 0 = an old result replaced by a what-if re-run (kept for the audit)
     confirmed_at TEXT,                         -- HS-1.4: when the student confirmed (starts the cancel window)
-    approvals_needed TEXT);                    -- HS-1.5: extra approver roles Python decided on, e.g. "guardian"
+    approvals_needed TEXT,                     -- HS-1.5: extra approver roles Python decided on, e.g. "guardian"
+    metrics_json TEXT);                        -- Round 3: latency, AI calls, tokens and cost for this request
 -- only ONE active case per transaction, so a payment can never be processed twice
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_case ON cases(txn_id) WHERE active = 1;
 CREATE TABLE IF NOT EXISTS decision_log (
@@ -44,6 +45,29 @@ CREATE TABLE IF NOT EXISTS tickets (
     code TEXT PRIMARY KEY, event TEXT, seat TEXT, owner_handle TEXT, status TEXT);  -- valid | used
 CREATE TABLE IF NOT EXISTS ticket_uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT, image_hash TEXT, code TEXT, seller TEXT, ts TEXT);
+-- Round 3 family + call features
+CREATE TABLE IF NOT EXISTS guardians (            -- guardian personas, each linked to one student
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, relation TEXT, email TEXT, phone TEXT,
+    student_handle TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS budgets (              -- weekly spending budget a guardian sets for a younger student
+    student_handle TEXT PRIMARY KEY, weekly_aed REAL, set_by TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS past_payments (        -- wallet history from before the demo (synthetic), for reports
+    id INTEGER PRIMARY KEY AUTOINCREMENT, student_handle TEXT, recipient TEXT, amount_aed REAL,
+    state TEXT, ts TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS guardian_reports (     -- the weekly report each guardian receives
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guardian_id INTEGER, student_handle TEXT, period_start TEXT,
+    period_end TEXT, created_at TEXT, report_json TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS one_weekly_report ON guardian_reports(guardian_id, student_handle, period_start);
+CREATE TABLE IF NOT EXISTS phone_numbers (        -- caller database for the call guard
+    number TEXT PRIMARY KEY, label TEXT, kind TEXT, verified INTEGER, scam_reports INTEGER DEFAULT 0, last_report TEXT);
+CREATE TABLE IF NOT EXISTS calls (                -- checked calls: summary only, never the full transcript
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, student_handle TEXT, number TEXT, duration_s REAL,
+    verdict TEXT, categories TEXT, summary TEXT, evidence TEXT, ai TEXT);
+CREATE TABLE IF NOT EXISTS app_messages (         -- in-app messages to one student (or their guardian)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, to_handle TEXT, kind TEXT, title TEXT, body TEXT);
+CREATE TABLE IF NOT EXISTS rule_changes (    -- Round 3: who changed which rule, and when
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, who TEXT, rule TEXT, old_value TEXT, new_value TEXT);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);  -- e.g. inbox-scan consent
 CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, text TEXT, url TEXT, recipient TEXT, ts TEXT);
 """
@@ -55,13 +79,13 @@ ALLOWED = {
     ("RECEIVED", "ESCALATED"): {"agent"},
     # HS-1.4: a student's "confirm" starts a cancel window instead of paying at once
     ("PENDING_CONFIRMATION", "CONFIRMED_CANCELLABLE"): {"student"},
-    ("PENDING_CONFIRMATION", "CANCELLED"): {"student"},
-    ("CONFIRMED_CANCELLABLE", "CANCELLED"): {"student"},      # only inside the window (checked below)
+    ("PENDING_CONFIRMATION", "CANCELLED"): {"student", "timer"},   # timer: nobody answered in time (safe default)
+    ("CONFIRMED_CANCELLABLE", "CANCELLED"): {"student", "timer"},  # student: inside the window; timer: only if release fails
     ("CONFIRMED_CANCELLABLE", "RELEASED"): {"timer"},         # only after the window (checked below)
     # HS-1.5: under-16 peer transfers wait for the guardian, not the student
     ("RECEIVED", "PENDING_GUARDIAN"): {"agent"},
     ("PENDING_GUARDIAN", "CLEARED"): {"guardian"},
-    ("PENDING_GUARDIAN", "CANCELLED"): {"guardian", "student"},
+    ("PENDING_GUARDIAN", "CANCELLED"): {"guardian", "student", "timer"},
     ("PENDING_GUARDIAN", "ESCALATED"): {"staff"},
     ("PENDING_CONFIRMATION", "ESCALATED"): {"staff"},
     ("ESCALATED", "CLEARED"): {"staff"},
@@ -106,7 +130,10 @@ def schema_outdated():
     try:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(cases)").fetchall()]
         scols = [r[1] for r in conn.execute("PRAGMA table_info(students)").fetchall()]
-        return bool(cols) and ("active" not in cols or "confirmed_at" not in cols or "age" not in scols)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table','index')").fetchall()}
+        return bool(cols) and ("active" not in cols or "confirmed_at" not in cols or "age" not in scols
+                               or "metrics_json" not in cols or "rule_changes" not in tables or "guardians" not in tables
+                               or "one_weekly_report" not in tables)
     finally:
         conn.close()
 
@@ -133,7 +160,7 @@ class StateChangeRefused(Exception):
     pass
 
 
-def update_payment_state(conn, case_id, new_state, actor, reason):
+def update_payment_state(conn, case_id, new_state, actor, reason, who=None):
     """THE single write gateway (stage 8). Returns the new state or raises StateChangeRefused.
 
     1. Load the case and check the transition is allowed for this actor.
@@ -155,11 +182,20 @@ def update_payment_state(conn, case_id, new_state, actor, reason):
             allowed_state = "PENDING_GUARDIAN"
         if allowed_state != new_state:
             raise StateChangeRefused(f"guard re-check failed: decision {case['decision']} does not allow {new_state}")
+    # Round 3: the timer may only cancel a payment that has waited longer than the approval timeout
+    if actor == "timer" and new_state == "CANCELLED" and old in ("PENDING_CONFIRMATION", "PENDING_GUARDIAN"):
+        from src.round3 import approval_timeout
+        ok, why = approval_timeout.expired(case["updated_at"])
+        if not ok:
+            raise StateChangeRefused(f"auto-cancel refused: {why}")
     # HS-1.4: the cancel window, checked by the clock in Python
     if old == "CONFIRMED_CANCELLABLE":
         from src.round2 import cancel_window
-        ok, why = (cancel_window.can_cancel(case["confirmed_at"]) if new_state == "CANCELLED"
-                   else cancel_window.can_release(case["confirmed_at"]) if new_state == "RELEASED" else (True, ""))
+        if new_state == "CANCELLED" and actor == "timer":       # window over and the money couldn't be sent
+            ok, why = cancel_window.can_release(case["confirmed_at"])
+        else:
+            ok, why = (cancel_window.can_cancel(case["confirmed_at"]) if new_state == "CANCELLED"
+                       else cancel_window.can_release(case["confirmed_at"]) if new_state == "RELEASED" else (True, ""))
         if not ok:
             raise StateChangeRefused(f"{new_state.lower()} refused: {why}")
 
@@ -191,7 +227,7 @@ def update_payment_state(conn, case_id, new_state, actor, reason):
             last = row(conn, "SELECT COALESCE(MAX(step),0) AS s FROM decision_log WHERE case_id=?", case_id)["s"]
             kind = "CODE" if actor in ("agent", "whatif", "timer") else "HUMAN"
             log_step(conn, case_id, last + 1, kind, f"STATE {old} -> {new_state}",
-                     f"update_payment_state() by {actor}: {reason}", {"actor": actor}, commit=False)
+                     f"update_payment_state() by {who or actor}: {reason}", {"actor": actor, "who": who}, commit=False)
     except StateChangeRefused:
         raise
     except Exception as err:  # any DB error: transaction already rolled back

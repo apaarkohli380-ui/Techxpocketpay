@@ -34,6 +34,13 @@ class AIAssessment(BaseModel):
     signals: List[str] = Field(default_factory=list, max_length=10)
     unclear_terms: List[str] = Field(default_factory=list, max_length=10)
     explanation_for_student: str = Field(max_length=600)
+    # Round 3: 1-3 short, practical tips for the student (shown under the AI's explanation). Advice only.
+    safety_tips: List[str] = Field(default_factory=list, max_length=3)
+
+    @field_validator("safety_tips")
+    @classmethod
+    def short_tips(cls, v):
+        return [str(t).strip()[:160] for t in v if str(t).strip()][:3]
 
 
 class StateChange(BaseModel):

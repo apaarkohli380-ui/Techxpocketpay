@@ -51,6 +51,7 @@ def check(conn, recipient):
         if raw == vendor:
             return None                            # it IS the real vendor
         vskel = normalise(vendor)
-        if skel == vskel or (len(vskel) >= 6 and _edit_distance(skel, vskel) <= 1):
+        # same skeleton, 1 letter off, or the whole vendor name inside a longer one ("@campus_canteen_official")
+        if skel == vskel or (len(vskel) >= 6 and _edit_distance(skel, vskel) <= 1) or (len(vskel) >= 8 and vskel in skel):
             return {"lookalike_of": vendor, "skeleton": skel, "vendor_skeleton": vskel}
     return None

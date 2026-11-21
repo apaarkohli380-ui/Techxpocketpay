@@ -9,6 +9,7 @@ No polling: a HOLD simply saves PENDING_CONFIRMATION and returns. Nothing waits 
 The case resumes only when a person presses a button (an event), and re-triggering the
 same transaction never re-processes it (the duplicate check in stage 1).
 """
+import contextvars
 import json
 import uuid
 
@@ -140,7 +141,8 @@ def council_analyse(message, facts, trace, first_vote=None, exclude=(), plan=Tru
                  else {p["id"] for p in llm_client.available_providers() if p["configured"]})
         lead = next((m for m in members if m in ready), None)
     pool = ThreadPoolExecutor(max_workers=(len(members) or 1) + 1)
-    futures = {pool.submit(llm_client.call_provider, pid, msgs): pid for pid in members if pid != lead}
+    futures = {pool.submit(contextvars.copy_context().run, llm_client.call_provider, pid, msgs): pid
+               for pid in members if pid != lead}
     if lead:
         def lead_loop(pid=lead):
             buf = _BufferTrace()
@@ -150,7 +152,7 @@ def council_analyse(message, facts, trace, first_vote=None, exclude=(), plan=Tru
                 return (text, name) if not err else (None, None)
             ai, name = ai_analyse(message, facts, buf, ask=ask, offline_ok=False)
             return ai, name, buf.items
-        lead_f = pool.submit(lead_loop)
+        lead_f = pool.submit(contextvars.copy_context().run, lead_loop)
         futures[lead_f] = lead
         trace("CODE", f"COUNCIL LEAD: {pname(lead)}", f"{pname(lead)} plans first: it may call read-only tools "
               "(slang dictionary, link checker) before it votes. The other members vote at the same time.")
@@ -231,7 +233,7 @@ def council_analyse(message, facts, trace, first_vote=None, exclude=(), plan=Tru
                   {"role": "user", "content": json.dumps({"votes": slim, "merged_by_code": {
                       k: merged[k] for k in ("risk_level", "confidence")}})}]
     judge_id = llm_client.pick_judge()
-    jf = pool.submit(llm_client.call_provider, judge_id, judge_msgs)
+    jf = pool.submit(contextvars.copy_context().run, llm_client.call_provider, judge_id, judge_msgs)
     # If Groq and Gemini already settled it, don't wait for the overview at all.
     # (only Ollama is skipped this way; a fast online summariser is still worth the second it takes)
     early = early and judge_id == config.COUNCIL_JUDGE
@@ -304,6 +306,32 @@ def run_txn(txn_id, conn=None):
 
 
 def _run(conn, txn_id):
+    """Round 3 wrapper: times the request and counts AI calls / tokens / cost, then logs them."""
+    import time
+    usage = llm_client.new_usage()
+    token = llm_client.RUN_USAGE.set(usage)
+    t0 = time.time()
+    try:
+        out = _run_steps(conn, txn_id)
+    finally:
+        llm_client.RUN_USAGE.reset(token)
+    if out.get("duplicate") or not out.get("case"):
+        return out
+    cid = out["case"]["case_id"]
+    m = {"latency_s": round(time.time() - t0, 2), "ai_calls": usage["calls"], "tokens_in": usage["tokens_in"],
+         "tokens_out": usage["tokens_out"], "cost_usd": round(usage["cost_usd"], 6),
+         "by_provider": usage["by_provider"], "fallbacks": usage["fallbacks"]}
+    conn.execute("UPDATE cases SET metrics_json=? WHERE case_id=?", (json.dumps(m), cid))
+    last = db.row(conn, "SELECT COALESCE(MAX(step),0) s FROM decision_log WHERE case_id=?", cid)["s"]
+    detail = (f"{m['latency_s']} s end to end; {m['ai_calls']} AI call(s); {m['tokens_in'] + m['tokens_out']:,} tokens "
+              f"({m['tokens_in']:,} in / {m['tokens_out']:,} out); about ${m['cost_usd']:.5f} at paid prices")
+    if m["fallbacks"]:
+        detail += "; recovered from: " + ", ".join(m["fallbacks"])
+    db.log_step(conn, cid, last + 1, "CODE", "METRICS (latency, tokens, cost)", detail, m)
+    return case_view(conn, cid)
+
+
+def _run_steps(conn, txn_id):
     txn = db.row(conn, "SELECT * FROM transactions WHERE txn_id=?", txn_id)
     if not txn:
         return {"error": f"unknown transaction {txn_id}"}
@@ -341,12 +369,15 @@ def _run(conn, txn_id):
         trace("CODE", "SCHEMA INVALID", str(err).splitlines()[0])
     clean, report = guards.sanitize_message(txn["message"] or "")
     fresh, minutes_old = guards.is_fresh(txn["created_at"])
-    urls = guards.extract_urls(clean)
-    facts.update(fresh=fresh and schema_ok, minutes_old=minutes_old, injection=report["injection"])
+    urls = guards.extract_urls(report["full_text"])          # links anywhere in the message, not just the part the AI reads
+    facts.update(fresh=fresh and schema_ok, minutes_old=minutes_old, injection=report["injection"],
+                 truncated=report["truncated"], full_length=report["full_length"])
     trace("CODE", "VALIDATE & SANITISE",
           f"schema {'ok' if schema_ok else 'FAILED'}; fresh={fresh} ({minutes_old} min); "
-          f"hidden chars={report['hidden_chars']}; injection={'YES: ' + report['injection_matches'][0] if report['injection'] else 'no'}; "
-          f"links found={len(urls)}", {**report, "urls": urls})
+          f"hidden chars={report['hidden_chars']}; look-alike letters={report['lookalike_letters']}; "
+          f"length={report['full_length']}{' (too long: AI reads only the first ' + str(config.MAX_MESSAGE_CHARS) + ')' if report['truncated'] else ''}; "
+          f"injection={'YES: ' + report['injection_matches'][0] if report['injection'] else 'no'}; "
+          f"links found={len(urls)}", {**{k: v for k, v in report.items() if k != 'full_text'}, "urls": urls})
 
     # ---- 3. get_transaction_context ----
     ctx = tools.with_timeout(tools.get_transaction_context, txn_id)
@@ -383,11 +414,26 @@ def _run(conn, txn_id):
           f"{split['count']} payment(s) to {txn['recipient'] or '(none)'} in {split['window']} min = AED {split['total']:,.2f} "
           f"(limit AED {split['limit']:,.0f}){' -> over' if split['over'] else ''}", split)
     student = db.row(conn, "SELECT handle, name, age FROM students WHERE handle=?", txn["sender"]) or {}
-    needs = guardian.approvals_needed(student, rec if rec.get("status") == "ok" else {}, txn["amount_aed"])  # HS-1.5
+    needs = guardian.approvals_needed(student, rec if rec.get("status") == "ok" else {}, txn["amount_aed"],
+                                      split["total"])  # HS-1.5 (split total too)
     facts["approvals_needed"] = needs
     trace("CODE", "CHECK which approvals are needed (HS-1.5)",
-          guardian.explain(student, txn["amount_aed"]) if needs
+          guardian.explain(student, txn["amount_aed"], split["total"]) if needs
           else f"{txn['sender']} (age {student.get('age', '?')}): the student's own approval is enough", {"approvals": needs})
+    # Round 3: a weekly budget set by the guardian (for students under BUDGET_MAX_AGE, a staff rule)
+    from src.round3 import guardians as family
+    bud = family.budget_status(conn, txn["sender"], txn["amount_aed"], now=when)
+    facts["budget"] = bud
+    budget_note = None
+    if bud["applies"]:
+        if bud["over"]:
+            budget_note = (f"over the weekly budget: AED {bud['spent']:,.2f} spent in the last 7 days + AED "
+                           f"{txn['amount_aed']:,.2f} = AED {bud['after']:,.2f}, budget AED {bud['weekly']:,.0f} set by {bud['set_by']}")
+            if "guardian" not in needs:
+                needs = needs + ["guardian"]
+            facts["approvals_needed"] = needs
+        trace("CODE", "CHECK weekly budget (guardian)", budget_note or
+              f"AED {bud['after']:,.2f} of the AED {bud['weekly']:,.0f} weekly budget after this payment: within budget", bud)
 
     # ---- 5. inspect_link for each URL (sandboxed) ----
     links = []
@@ -464,9 +510,14 @@ def _run(conn, txn_id):
 
     # ---- 9. Execute through the single write gateway ----
     guardian_needed = "guardian" in needs and decision in ("CLEAR", "HOLD_FOR_CONFIRMATION")
+    if guardian_needed and budget_note:
+        reason = budget_note[0].upper() + budget_note[1:] if reason == "All rules passed" else f"{reason}; {budget_note}"
     msg = student_message(decision, reason, ai)
     if guardian_needed:
-        msg = (f"This payment needs a parent or guardian to approve it: {guardian.explain(student, txn['amount_aed'])}. "
+        why = (f"it would take you {budget_note}" if budget_note and not guardian.approvals_needed(
+                   student, rec if rec.get("status") == "ok" else {}, txn["amount_aed"], split["total"])
+               else guardian.explain(student, txn["amount_aed"], split["total"]))
+        msg = (f"This payment needs a parent or guardian to approve it: {why}. "
                + ((ai or {}).get("explanation_for_student") or "")).strip()
     conn.execute("UPDATE cases SET decision=?, decision_reason=?, ai_provider=?, ai_json=?, student_message=?, approvals_needed=? "
                  "WHERE case_id=?", (decision, reason, provider, json.dumps(ai) if ai else None, msg, ",".join(needs), case_id))
@@ -556,23 +607,39 @@ HUMAN_ACTIONS = {
 }
 
 
-def human_action(case_id, action, conn=None):
+def human_action(case_id, action, conn=None, identity=None):
     own = conn is None
     conn = conn or db.connect()
     try:
         if action not in HUMAN_ACTIONS:
             return {"error": "unknown action"}
         actor, state, reason = HUMAN_ACTIONS[action]
+        who = None
+        if identity is not None:          # requests from the web always pass who is signed in (internal calls don't)
+            from src.round3 import access
+            sender = db.row(conn, "SELECT t.sender FROM cases c JOIN transactions t ON t.txn_id=c.txn_id WHERE c.case_id=?",
+                            case_id)
+            if sender is None:
+                return {"error": f"case {case_id} not found"}
+            ok, why = access.may_act(identity, actor, sender["sender"])
+            who = access.describe(identity)
+            if not ok:
+                last = db.row(conn, "SELECT COALESCE(MAX(step),0) s FROM decision_log WHERE case_id=?", case_id)
+                db.log_step(conn, case_id, last["s"] + 1, "HUMAN", f"REJECTED: {action} by {who}", f"refused: {why}",
+                            {"action": action, "actor": actor, "who": who})
+                return {"error": why[:1].upper() + why[1:] + ".", **case_view(conn, case_id)}
         from src.round2 import cancel_window
         cancel_window.release_due(conn)          # HS-1.4: a window that just ended is applied first
+        from src.round3 import approval_timeout
+        approval_timeout.expire_due(conn)        # Round 3: unanswered approvals fall back to the safe default
         try:
-            db.update_payment_state(conn, case_id, state, actor, reason)
+            db.update_payment_state(conn, case_id, state, actor, reason, who=who)
         except db.StateChangeRefused as err:
             # Every refused change is written to the log, so judges can see the attempt and why it failed
             last = db.row(conn, "SELECT COALESCE(MAX(step),0) s FROM decision_log WHERE case_id=?", case_id)
             if last is not None:
-                db.log_step(conn, case_id, last["s"] + 1, "HUMAN", f"REJECTED: {action} by {actor}", str(err),
-                            {"action": action, "actor": actor})
+                db.log_step(conn, case_id, last["s"] + 1, "HUMAN", f"REJECTED: {action} by {who or actor}", str(err),
+                            {"action": action, "actor": actor, "who": who})
             return {"error": str(err), **case_view(conn, case_id)}
         return case_view(conn, case_id)
     finally:
@@ -615,5 +682,10 @@ def case_view(conn, case_id, duplicate=False):
         from src.round2 import cancel_window
         c["cancel_seconds_left"] = round(cancel_window.seconds_left(c["confirmed_at"]))
         c["cancel_window_seconds"] = cancel_window.window_seconds()
+    if c["state"] in ("PENDING_CONFIRMATION", "PENDING_GUARDIAN"):  # Round 3: when the safe default kicks in
+        from src.round3 import approval_timeout
+        c["approval_seconds_left"] = round(approval_timeout.seconds_left(c["updated_at"]))
+        c["approval_timeout_minutes"] = approval_timeout.timeout_minutes()
+    c["metrics"] = json.loads(c["metrics_json"]) if c.get("metrics_json") else None
     return {"case": {**c, "ai": json.loads(c["ai_json"]) if c.get("ai_json") else None}, "txn": t,
             "log": log, "duplicate": duplicate}

@@ -15,8 +15,12 @@ PAGES = {
     "links": "Link checker: paste a link; it is checked in a sandbox (fake pages only), with a code verdict and an AI explanation",
     "tickets": "Ticket scanner: upload a ticket screenshot; OpenCV reads the QR, code checks if it is real, unused and the seller's",
     "staff": "Staff dashboard: cases waiting for a person, scam alerts sent to students, staff hours saved",
-    "score": "Test all scenarios: runs every demo case and shows expected vs actual",
+    "score": "Load test & scenarios: a burst of payments back to back (optionally with Groq switched off) and every demo case vs expected",
     "round2": "Round 2 curveballs: the 5 new tricks (split payments, lookalike vendor, messages that talk to the AI, cancel window, guardian approval), each with a one-click live test",
+    "qr": "QR & link scanner: scan any QR (scan-to-pay sticker, poster, ticket) or paste a link; the agent checks it and the AI gives tips",
+    "inbox": "Inbox scanner (experimental, needs permission in Settings): finds emails and chats asking for money, codes or card details",
+    "call": "Call guard: check a caller's number in the database, then transcribe the call live; code and both AIs look for scams, phishing and pressure tactics and warn the student in the app",
+    "guardian": "Guardian: parents pick their persona, approve payments that need them, set a weekly budget for younger students, and read weekly spending reports",
     "rules": "Rules: sliders for the numbers the code uses to decide (limits, trust score, AI confidence)",
 }
 

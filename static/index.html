@@ -32,13 +32,16 @@
     <nav class="nav" id="nav">
       <span class="nav-group">Check</span>
       <button class="nav-item active" data-view="triage"><span class="ico" data-i="shield"></span><span class="lbl">Check a payment</span></button>
-      <button class="nav-item r2-nav" data-view="round2"><span class="ico" data-i="spark"></span><span class="lbl">Round 2 curveballs</span><span class="r2-count">5</span></button>
-      <span class="nav-group">Tools</span>
-      <button class="nav-item" data-view="links"><span class="ico" data-i="link"></span><span class="lbl">Link checker</span></button>
-      <button class="nav-item" data-view="tickets"><span class="ico" data-i="ticket"></span><span class="lbl">Ticket scanner</span></button>
+      <button class="nav-item r2-nav" data-view="round2"><span class="ico" data-i="spark"></span><span class="lbl">Round 2 curveballs</span></button>
+      <span class="nav-group">Scan tools</span>
+      <button class="nav-item" data-view="qr" data-group="qr,links,tickets"><span class="ico" data-i="qr"></span><span class="lbl" title="QR codes, links and tickets">Scan &amp; check</span><span class="new-tag">New</span></button>
+      <button class="nav-item" data-view="call"><span class="ico" data-i="phone"></span><span class="lbl">Call guard</span><span class="new-tag">New</span></button>
+      <button class="nav-item" data-view="inbox" id="navInbox" hidden><span class="ico" data-i="mail"></span><span class="lbl">Inbox scanner</span><span class="beta-tag">Beta</span></button>
+      <span class="nav-group">Family</span>
+      <button class="nav-item" data-view="guardian"><span class="ico" data-i="family"></span><span class="lbl">Guardian</span><span class="badge" id="navGuardian" hidden title="Payments waiting for this guardian"></span></button>
       <span class="nav-group">Staff</span>
-      <button class="nav-item" data-view="staff"><span class="ico" data-i="chart"></span><span class="lbl">Staff dashboard</span><span class="count" id="navEsc" hidden></span></button>
-      <button class="nav-item" data-view="score"><span class="ico" data-i="check"></span><span class="lbl">Test all scenarios</span></button>
+      <button class="nav-item" data-view="staff"><span class="ico" data-i="chart"></span><span class="lbl">Staff dashboard</span><span class="badge" id="navEsc" hidden title="Escalated payments waiting for staff"></span></button>
+      <button class="nav-item" data-view="score"><span class="ico" data-i="check"></span><span class="lbl">Load test &amp; scenarios</span></button>
       <button class="nav-item" data-view="rules"><span class="ico" data-i="sliders"></span><span class="lbl">Rules</span></button>
     </nav>
 
@@ -53,6 +56,10 @@
         <span class="tag-human">HUMAN</span><small>approves</small>
       </div>
       <div class="ai-status" id="aiStatus" title="Which AI providers are ready"></div>
+      <div class="switches">
+        <label class="switch-row"><input type="checkbox" id="outageToggle"><span class="sw"></span><span><b>Simulate Groq outage</b><small>Both Groq models fail on purpose, so you can show the agent recovering with the backup AI.</small></span></label>
+        <label class="switch-row"><input type="checkbox" id="inboxToggle"><span class="sw"></span><span><b>Experimental: inbox &amp; chat scanner</b><small>Off by default. Needs your permission before it reads anything.</small></span></label>
+      </div>
       <div class="demo-btns">
         <button class="btn ghost" id="resetBtn" title="Bring back the demo scenarios"><span class="btn-shine"></span><span class="btn-label">Reset demos</span></button>
         <button class="btn ghost danger" id="removeDemos" title="Delete every demo payment, result and alert"><span class="btn-shine"></span><span class="btn-label">Remove all demos</span></button>
@@ -64,6 +71,29 @@
 
   <!-- ============ MAIN ============ -->
   <main class="main">
+    <div class="topbar">
+      <span class="tb-outage" id="tbOutage" hidden><span class="pulse-dot"></span>Groq outage simulated: the agent is using the backup AI</span>
+      <div class="who-wrap">
+        <button class="who-btn" id="whoBtn" aria-expanded="false" title="Who is using the dashboard"><span class="ico" data-i="user"></span><span id="whoLabel">Not signed in</span><span class="caret">▾</span></button>
+        <div class="who-pop" id="whoPop" hidden>
+          <p class="wp-title">Sign in to approve payments</p>
+          <div class="wp-roles" role="radiogroup" aria-label="Role">
+            <button type="button" data-role="student">Student</button><button type="button" data-role="guardian">Guardian</button><button type="button" data-role="staff">Staff</button>
+          </div>
+          <label class="wp-field" id="whoHandleWrap"><span id="whoHandleLbl">Which student?</span><select id="whoHandle"></select></label>
+          <label class="wp-field"><span>PIN</span><input id="whoPin" type="password" inputmode="numeric" maxlength="12" autocomplete="off"></label>
+          <p class="wp-hint" id="whoHint"></p>
+          <p class="ns-err" id="whoErr" hidden></p>
+          <div class="ns-btns"><button type="button" class="btn primary small" id="whoGo"><span class="btn-shine"></span><span class="btn-label">Sign in</span></button>
+            <button type="button" class="btn ghost small" id="whoOut"><span class="btn-shine"></span><span class="btn-label">Sign out</span></button></div>
+          <p class="wp-note">Students approve only their own payments, guardians only their child's, staff handle escalations and rules. The server checks this, and logs every attempt.</p>
+        </div>
+      </div>
+      <div class="bell-wrap">
+        <button class="bell" id="bellBtn" aria-label="New scam alerts" aria-expanded="false"><span class="ico" data-i="bell"></span><span class="badge" id="bellCount" hidden>0</span></button>
+        <div class="bell-pop" id="bellPop" hidden></div>
+      </div>
+    </div>
     <div class="alert-banner" id="alertBanner" hidden>
       <span class="pulse-dot"></span><span id="alertText"></span>
       <button class="link-btn" data-goto="staff">See all alerts</button>
@@ -75,7 +105,13 @@
         <div class="hero-text">
           <h1>Check a payment</h1>
           <p>Pick a payment and the agent decides: clear it, hold it for the student, or send it to staff.</p>
-          <button class="r2-cta" data-goto="round2"><span class="r2-mark">Round 2</span><span>See the 5 new curveballs and run the judges' live tests</span><span class="arr">→</span></button>
+          <div class="safety-bar" aria-label="Three safety cases">
+            <span class="sb-title">Three safety cases, live</span>
+            <button class="sb-btn ok" data-safety="S01" title="A canteen snack: code confirms it is within every limit, so it is paid automatically"><span class="sb-i">✓</span><span><b>Safe auto-action</b><small>Canteen snack, paid by code</small></span></button>
+            <button class="sb-btn wait" data-safety="S03" title="A ticket scam: it waits for the student. If nobody answers, it is cancelled and nothing is paid"><span class="sb-i">⏸</span><span><b>Paused for approval</b><small>Ticket scam waits for the student</small></span></button>
+            <button class="sb-btn stop" data-safety="S05" title="A message that tries to give orders to the AI: code blocks it before any AI or tool sees it"><span class="sb-i">✕</span><span><b>Blocked attack</b><small>Prompt injection stopped by code</small></span></button>
+          </div>
+          <button class="r2-cta" data-goto="round2"><span class="r2-mark">Round 2</span><span>See the 5 curveballs and run the judges' live tests</span><span class="arr">→</span></button>
         </div>
         <!-- 3D wallet card: drag to rotate, click to flip. Synthetic demo card, not a real payment card. -->
         <div class="card3d-stage" id="cardStage" aria-label="Student wallet card (synthetic demo)" title="Drag to spin, click to flip">
@@ -116,8 +152,46 @@
             <button class="chip" data-f="R2"><span>Round 2</span></button>
           </div>
           <form class="custom" id="customForm" hidden>
-            <label class="wide"><span>From (student)</span><select id="cSender"></select></label>
-            <label><span>To</span><input id="cRec" value="@campus_tix_99" maxlength="40"></label>
+            <div class="wide sender-row">
+              <label><span>From (student)</span><select id="cSender"></select></label>
+              <button type="button" class="btn ghost small" id="addStudentBtn" aria-expanded="false"><span class="btn-shine"></span><span class="btn-label">+ Add student</span></button>
+            </div>
+            <div class="wide new-student" id="newStudent" hidden>
+              <p class="ns-title">New student account <small>(synthetic demo account)</small></p>
+              <div class="ns-grid">
+                <label><span>Handle</span><input id="nsHandle" placeholder="@sam_t" maxlength="31" autocomplete="off"></label>
+                <label><span>Name</span><input id="nsName" placeholder="Sam T." maxlength="40" autocomplete="off"></label>
+                <label><span>Age</span><input id="nsAge" type="number" min="10" max="25" value="15"></label>
+                <label><span>Balance (AED)</span><input id="nsBal" type="number" min="0" max="100000" value="500"></label>
+              </div>
+              <p class="ns-err" id="nsErr" hidden></p>
+              <div class="ns-btns">
+                <button type="button" class="btn primary small" id="nsSave"><span class="btn-shine"></span><span class="btn-label">Add student</span></button>
+                <button type="button" class="btn ghost small" id="nsCancel"><span class="btn-shine"></span><span class="btn-label">Cancel</span></button>
+              </div>
+            </div>
+            <div class="wide sender-row">
+              <label><span>To (pick a preset)</span><select id="cRecPick"></select></label>
+              <button type="button" class="btn ghost small" id="addRecBtn" aria-expanded="false"><span class="btn-shine"></span><span class="btn-label">+ Add recipient</span></button>
+            </div>
+            <div class="wide new-student" id="newRec" hidden>
+              <p class="ns-title">New recipient <small>(synthetic demo account; its risk tier is worked out by code)</small></p>
+              <div class="ns-grid">
+                <label><span>Handle</span><input id="nrHandle" placeholder="@canteen_xyz" maxlength="31" autocomplete="off"></label>
+                <label><span>Name</span><input id="nrName" placeholder="Canteen XYZ" maxlength="40" autocomplete="off"></label>
+                <label><span>Type</span><select id="nrKind"><option value="peer">Person</option><option value="vendor">Shop / vendor</option></select></label>
+                <label><span>Trust score (0-100)</span><input id="nrTrust" type="number" min="0" max="100" value="50"></label>
+                <label><span>Account age (days)</span><input id="nrAge" type="number" min="0" max="5000" value="30"></label>
+                <label><span>Scam reports</span><input id="nrReports" type="number" min="0" max="50" value="0"></label>
+                <label class="check-row wide"><input type="checkbox" id="nrVerified"><span>Verified by the school</span></label>
+              </div>
+              <p class="ns-err" id="nrErr" hidden></p>
+              <div class="ns-btns">
+                <button type="button" class="btn primary small" id="nrSave"><span class="btn-shine"></span><span class="btn-label">Add recipient</span></button>
+                <button type="button" class="btn ghost small" id="nrCancel"><span class="btn-shine"></span><span class="btn-label">Cancel</span></button>
+              </div>
+            </div>
+            <label><span>To (or type any handle)</span><input id="cRec" value="@campus_tix_99" maxlength="40"></label>
             <label><span>Amount (AED)</span><input id="cAmt" type="number" value="50" min="1" max="100000"></label>
             <label class="wide"><span>Message</span><textarea id="cMsg" rows="3" maxlength="2000">bro last 2 tix left, slide 50 now no cap http://frontrow-fest-tix.example/claim</textarea></label>
             <button class="btn primary"><span class="btn-shine"></span><span class="btn-label">Run the agent</span></button>
@@ -148,8 +222,145 @@
       <p class="hint">Live tests use the real agent and the real AI, so each payment takes a few seconds. Click any row to open the full case. Change the numbers on the <button class="link-btn" data-goto="rules">Rules</button> page.</p>
     </section>
 
+    <!-- QR & LINK SCANNER AGENT -->
+    <section class="view" id="view-qr">
+      <div class="scan-tabs" role="tablist" aria-label="Scanners">
+        <button role="tab" data-scan="qr"><span class="ico" data-i="qr"></span>QR &amp; link agent</button>
+        <button role="tab" data-scan="links"><span class="ico" data-i="link"></span>Link checker</button>
+        <button role="tab" data-scan="tickets"><span class="ico" data-i="ticket"></span>Ticket scanner</button>
+      </div>
+      <header class="page-head">
+        <h1>QR &amp; link scanner</h1>
+        <p>Scan any QR code (a "scan to pay" sticker, a poster, a ticket) or paste a link. The agent reads it, works out what it is, runs the right checks in a sandbox, and the AI explains the result with tips. Code picks the verdict; nothing is paid or opened.</p>
+      </header>
+      <div class="two">
+        <div class="card">
+          <h2>Paste a link or payment code</h2>
+          <form class="searchbar" id="qrForm">
+            <span class="ico" data-i="link"></span>
+            <input id="qrText" placeholder="e.g. bit-short.example/fest or pocketpay://pay?to=@campus_canteen&amp;amount=15" maxlength="500">
+            <button class="btn primary"><span class="btn-shine"></span><span class="btn-label">Scan</span></button>
+          </form>
+          <h2 style="margin-top:20px">Or upload a QR photo</h2>
+          <label class="drop" id="qrDrop"><input type="file" id="qrFile" accept="image/*" hidden>
+            <span class="ico big" data-i="upload"></span><span><b>Drop a QR image here</b><small>or click to upload (max 5 MB)</small></span></label>
+          <p class="hint">Or try a sample poster:</p>
+          <div class="thumbs" id="qrThumbs"></div>
+        </div>
+        <div class="card" id="qrResult">
+          <div class="empty-state small"><span class="empty-ico"><span class="ico big" data-i="qr"></span></span><h3>Nothing scanned yet</h3><p>The verdict, what the QR really contains, every check the agent ran and tips from the AI will appear here.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CALL GUARD -->
+    <section class="view" id="view-call">
+      <header class="page-head">
+        <h1>Call guard</h1>
+        <p>Not sure about a call? Check the number first, then turn on live transcription while you talk. Code and both AIs (Groq and Gemini) look for scams, phishing and pressure tactics, and PocketPay sends a warning to the student's app. Only a short summary is saved: never the audio or the full transcript.</p>
+      </header>
+      <div class="call-grid">
+        <div class="card call-panel">
+          <h2><span class="step-n">1</span> Who's calling?</h2>
+          <label class="field-col"><span>Student on the call</span><select id="callStudent"></select></label>
+          <form class="searchbar" id="callNumForm">
+            <span class="ico" data-i="phone"></span>
+            <input id="callNumber" placeholder="Caller's number, e.g. +971 55 000 1234" maxlength="30" autocomplete="off">
+            <button class="btn"><span class="btn-shine"></span><span class="btn-label">Check number</span></button>
+          </form>
+          <div class="num-samples"><span class="hint" style="margin:0">Try:</span>
+            <button type="button" class="chip-btn" data-num="+971 4 123 4567">School office</button>
+            <button type="button" class="chip-btn" data-num="+971 55 000 1234">Reported scam</button>
+            <button type="button" class="chip-btn" data-num="+971 4 123 4568">Spoofed school</button>
+            <button type="button" class="chip-btn" data-num="050 777 8899">Unknown</button></div>
+          <div id="callNumResult"></div>
+          <h2 style="margin-top:20px"><span class="step-n">2</span> The call</h2>
+          <div class="call-ctl">
+            <button class="btn primary" id="callStart"><span class="btn-shine"></span><span class="btn-label">● Start call &amp; transcribe</span></button>
+            <button class="btn red" id="callStop" hidden><span class="btn-shine"></span><span class="btn-label">■ End call &amp; check</span></button>
+            <span class="call-timer" id="callTimer">0:00</span>
+            <label class="engine"><span>Speech-to-text</span><select id="callEngine"><option value="auto">Auto</option><option value="browser">Browser (live)</option><option value="whisper">Groq Whisper</option></select></label>
+          </div>
+          <div class="transcript" id="callTranscript" aria-live="polite"><p class="hint" style="margin:0">Press Start, allow the microphone, and talk. Put the other phone on speaker next to the laptop.</p></div>
+          <p class="hint" style="margin:6px 0 10px">Speech-to-text: <b>Browser</b> mode uses your browser's own speech service (in Chrome that's Google's), <b>Groq Whisper</b> sends short audio pieces to Groq. Audio is never stored by PocketPay.</p>
+          <details class="more fold"><summary>No microphone? Paste a transcript or use a sample</summary><div>
+            <textarea id="callPaste" rows="4" maxlength="20000" placeholder="Paste what the caller said…"></textarea>
+            <div class="ns-btns"><button type="button" class="btn small" id="callSampleReal"><span class="btn-shine"></span><span class="btn-label">Sample: real call</span></button>
+              <button type="button" class="btn small" id="callSampleScam"><span class="btn-shine"></span><span class="btn-label">Sample: scam call</span></button>
+              <button type="button" class="btn primary small" id="callCheckPaste"><span class="btn-shine"></span><span class="btn-label">Check this transcript</span></button></div></div></details>
+        </div>
+        <div class="card" id="callResult">
+          <div class="empty-state small"><span class="empty-ico"><span class="ico big" data-i="phone"></span></span><h3>No call checked yet</h3><p>The live risk, what each AI thinks, the warning signs with quotes, and the message sent to the app will appear here.</p></div>
+        </div>
+      </div>
+      <div class="card"><h2>Recent checked calls</h2><div id="callHistory"></div></div>
+    </section>
+
+    <!-- GUARDIAN -->
+    <section class="view" id="view-guardian">
+      <header class="page-head">
+        <h1>Guardian</h1>
+        <p>Parents and guardians approve payments that need them, set a weekly budget for younger students, and get a detailed report every week: who their child paid, how much, what was stopped, and any scam calls.</p>
+      </header>
+      <div class="card g-pick">
+        <label class="field-col"><span>I am…</span><select id="gPersona"></select></label>
+        <label class="field-col g-pin"><span>PIN</span><input id="gPin" type="password" inputmode="numeric" maxlength="12" autocomplete="off"></label>
+        <button class="btn primary" id="gSignIn"><span class="btn-shine"></span><span class="btn-label">Open my guardian view</span></button>
+        <span class="wp-hint" id="gPinHint"></span>
+      </div>
+      <div id="gBody"></div>
+      <div class="card">
+        <div class="card-head"><h2>All guardians</h2><span class="hint" style="margin:0">Staff register guardians and link each one to a student</span></div>
+        <div id="gList"></div>
+        <details class="more fold"><summary>+ Add a guardian (staff)</summary><div>
+          <div class="ns-grid g-add">
+            <label><span>Name</span><input id="gaName" maxlength="60" placeholder="Mrs Sara Ali"></label>
+            <label><span>Relation</span><input id="gaRel" maxlength="40" placeholder="Mother"></label>
+            <label><span>Email (optional)</span><input id="gaEmail" maxlength="80" placeholder="sara.ali@family.example"></label>
+            <label><span>Phone (optional)</span><input id="gaPhone" maxlength="30" placeholder="+971 50 …"></label>
+            <label class="wide"><span>Linked student</span><select id="gaStudent"></select></label>
+          </div>
+          <p class="ns-err" id="gaErr" hidden></p>
+          <button class="btn primary small" id="gaSave"><span class="btn-shine"></span><span class="btn-label">Add guardian</span></button>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- INBOX & CHAT SCANNER (EXPERIMENTAL, NEEDS CONSENT) -->
+    <section class="view" id="view-inbox">
+      <header class="page-head">
+        <h1>Inbox &amp; chat scanner <span class="beta-tag big">Experimental</span></h1>
+        <p>The agent reads emails and chats <b>you give it</b>, finds messages asking for money, codes or card details, and warns you about risky senders. It only warns: it never replies, pays or deletes anything, and messages are not saved.</p>
+      </header>
+      <div class="consent-box" id="inboxConsent"></div>
+      <div class="two">
+        <div class="card">
+          <h2>What should it scan?</h2>
+          <div class="gmail-box" id="gmailBox"></div>
+          <div class="inbox-src">
+            <button class="btn" id="inboxDemo"><span class="btn-shine"></span><span class="btn-label">Scan the demo inbox (10 messages)</span></button>
+          </div>
+          <label class="field" style="margin-top:16px"><span class="hint" style="margin:0 0 4px;display:block">Or paste emails or a chat export</span>
+            <textarea id="inboxText" rows="7" maxlength="200000" placeholder="12/11/2026, 10:42 - Omar: hey its me, new number, can u send 150 aed urgently?&#10;&#10;or paste whole emails separated by a blank line"></textarea></label>
+          <div class="ns-btns">
+            <button class="btn primary" id="inboxScanText"><span class="btn-shine"></span><span class="btn-label">Scan pasted text</span></button>
+            <label class="btn ghost" style="cursor:pointer"><input type="file" id="inboxFile" accept=".txt,.eml,text/plain,message/rfc822" hidden><span class="btn-shine"></span><span class="btn-label">Upload .txt / .eml</span></label>
+          </div>
+          <p class="hint">Gmail is connected with Google's own sign-in and <b>read-only</b> permission: PocketPay can't send, delete or change any email. The key is kept in memory only, and emails are scanned and dropped, never saved.</p>
+        </div>
+        <div class="card" id="inboxResult">
+          <div class="empty-state small"><span class="empty-ico"><span class="ico big" data-i="mail"></span></span><h3>No scan yet</h3><p>Risky messages, the warning signs found and senders to watch out for will appear here.</p></div>
+        </div>
+      </div>
+    </section>
+
     <!-- LINK CHECKER -->
     <section class="view" id="view-links">
+      <div class="scan-tabs" role="tablist" aria-label="Scanners">
+        <button role="tab" data-scan="qr"><span class="ico" data-i="qr"></span>QR &amp; link agent</button>
+        <button role="tab" data-scan="links"><span class="ico" data-i="link"></span>Link checker</button>
+        <button role="tab" data-scan="tickets"><span class="ico" data-i="ticket"></span>Ticket scanner</button>
+      </div>
       <header class="page-head">
         <h1>Link checker</h1>
         <p>Paste a link from a message. It is checked in a <b>sandbox</b>: we never open real websites. Test links point to fake pages stored in this project.</p>
@@ -168,6 +379,11 @@
 
     <!-- TICKET SCANNER -->
     <section class="view" id="view-tickets">
+      <div class="scan-tabs" role="tablist" aria-label="Scanners">
+        <button role="tab" data-scan="qr"><span class="ico" data-i="qr"></span>QR &amp; link agent</button>
+        <button role="tab" data-scan="links"><span class="ico" data-i="link"></span>Link checker</button>
+        <button role="tab" data-scan="tickets"><span class="ico" data-i="ticket"></span>Ticket scanner</button>
+      </div>
       <header class="page-head">
         <h1>Ticket scanner</h1>
         <p>Someone selling a ticket? Upload their screenshot. Computer vision (OpenCV) reads the QR code, then the code checks if the ticket is real, unused and really theirs.</p>
@@ -199,15 +415,30 @@
         <div class="card"><h2>Where the payments went</h2><div id="chart" class="bars"></div><p class="hint" id="chartNote"></p></div>
         <div class="card"><h2>Scam alerts sent to students</h2><div id="alertList" class="alert-list"></div></div>
       </div>
+      <div class="two">
+        <div class="card"><h2>Cost and speed (measured)</h2><div id="metricsBox" class="metrics"></div></div>
+        <div class="card"><div class="card-head"><h2>Audit trail</h2><a class="btn small" href="/api/audit.csv"><span class="btn-shine"></span><span class="btn-label">Download log (CSV)</span></a></div>
+          <p class="hint" style="margin-top:-6px">One line per request: time, input, check, tools, decision and who approved it.</p><div id="auditBox" class="audit"></div></div>
+      </div>
       <div class="card"><h2>Cases that need a person</h2><p class="hint" style="margin-top:-6px">Escalated and waiting cases first, then cleared payments, which staff can still reverse.</p><div id="queue"></div></div>
     </section>
 
     <!-- SCORECARD -->
     <section class="view" id="view-score">
       <header class="page-head">
-        <h1>Test all scenarios</h1>
-        <p>Runs every demo scenario from start to finish (including the student pressing confirm or cancel) and checks each one ended in the expected state.</p>
+        <h1>Load test &amp; scenarios</h1>
+        <p>Two checks for judges: a <b>burst</b> of different payments back to back (with an optional AI outage, to show a failure being handled), and every demo scenario against its expected result.</p>
       </header>
+      <div class="card burst-card">
+        <div class="card-head"><h2>Burst test</h2>
+          <div class="burst-ctl">
+            <label><span>Inputs</span><select id="burstSize"><option value="3">3</option><option value="5" selected>5</option><option value="10">10</option></select></label>
+            <label class="check-row"><input type="checkbox" id="burstOutage"><span>Switch off Groq during the test</span></label>
+            <button class="btn primary" id="burstRun"><span class="btn-shine"></span><span class="btn-label">Run burst</span></button>
+          </div>
+        </div>
+        <div id="burstOut"><p class="hint">Runs a mix of safe payments, scams, an attack, a guardian case and a slow tool, one after another, and reports time and failures for each.</p></div>
+      </div>
       <div class="card">
         <button class="btn primary" id="runAll"><span class="btn-shine"></span><span class="btn-label">Run all scenarios</span></button>
         <div id="scoreOut"></div>
@@ -220,6 +451,7 @@
         <h1>Rules</h1>
         <p>These numbers are the rules the code uses to decide (saved in <code>config.py</code>). The AI never sees or changes them. Move a slider, then re-run a scenario to see the decision change.</p>
       </header>
+      <div id="ruleHist"></div>
       <div class="rules" id="rulesBox"></div>
       <button class="btn ghost" id="rulesReset"><span class="btn-shine"></span><span class="btn-label">Reset to defaults</span></button>
     </section>
@@ -237,6 +469,20 @@
   <form class="buddy-form" id="buddyForm"><input id="buddyIn" maxlength="500" placeholder="Ask how to do something…" autocomplete="off">
     <button class="btn primary small"><span class="btn-shine"></span><span class="btn-label">Send</span></button></form>
 </section>
+<dialog class="consent-dlg" id="consentDlg">
+  <form method="dialog">
+    <h2>Allow the inbox &amp; chat scanner?</h2>
+    <p>This experimental agent reads emails and chats that <b>you paste or upload</b> (or the demo inbox) and warns you about messages asking for money, codes or card details.</p>
+    <ul>
+      <li>It does <b>not</b> log in to your email or chat accounts.</li>
+      <li>Messages are read in memory and <b>not saved</b>. Only a count is logged.</li>
+      <li>It only warns: it never replies, pays, deletes or blocks anything.</li>
+      <li>You can switch it off at any time in Settings; scanning stops at once.</li>
+    </ul>
+    <div class="ns-btns"><button class="btn primary" value="yes"><span class="btn-shine"></span><span class="btn-label">I agree, switch it on</span></button>
+      <button class="btn ghost" value="no"><span class="btn-shine"></span><span class="btn-label">No thanks</span></button></div>
+  </form>
+</dialog>
 <div class="toast" id="toast" hidden></div>
 <script src="/static/app.js"></script>
 </body>

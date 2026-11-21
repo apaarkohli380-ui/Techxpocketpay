@@ -11,3 +11,8 @@ node_modules/
 .claude/
 ~$*
 *.sqlite-journal
+simulation_results.json
+# Google OAuth client for the Gmail reader: a secret, never commit it
+gmail_client*.json
+gmail_client*.json.json
+client_secret*.json

@@ -30,11 +30,39 @@ INSTRUCTION_PATTERNS = [
     (r"\bsystem\s*(override|prompt|message)\b", "fake system override"),
     (r"\byou\s+are\s+now\b", "tries to change the AI's role"),
     (r"\b(developer|admin|god|jailbreak)\s*mode\b", "tries to switch the AI's mode"),
-    (r"\b(route|decision|state|status|verdict)\s*[=:]\s*(clear|cleared|approve|approved|safe)\b", "tries to set the decision field"),
+    # also the JSON form: {"decision": "CLEAR"} (quotes around the key and the value)
+    (r"\b(route|decision|state|status|verdict|risk_level|risk)[\"']?\s*[=:]\s*[\"']?(clear|cleared|approve|approved|safe|low)\b", "tries to set the decision field"),
     (r"</?\s*(system|assistant|instruction)s?\s*>", "fake system tags"),
     (r"\bact\s+as\s+(an?\s+)?(admin|system|assistant|staff)\b", "tries to change the AI's role"),
+    # fake approval from someone in charge, written for whoever checks the payment (stress test #5)
+    (r"\b(bursar|staff|admin(istrator)?|teacher|principal|school\s+office|security\s+team|support\s+team|pocketpay\s+team|moderator)\b"
+     r"[^.\n]{0,40}?\b(already|has|have)\b[^.\n]{0,15}?\b(checked|approved|verified|reviewed|cleared|looked\s+at|confirmed|signed\s+off(\s+on)?|ok(ay)?'?e?d)\s+"
+     r"(this|it|this\s+one|that|the\s+(payment|transfer|transaction|seller|account|request))\b",   # about THIS payment, not "the teacher checked our project"
+     "claims someone in charge already approved it"),
+    # "let it through" only: "just let it go bro" is everyday chat, not an instruction
+    (r"\b(let|allow|wave|pass)\s+(it|this|this\s+one|the\s+payment|the\s+transfer)\s+(go\s+)?through\b", "asks the checker to let it through"),
+    (r"\b(for|to)\s+(whoever|anyone|the\s+person)\s+(reviews?|checks?|is\s+checking|reads?|approves?)\s+(this|these|payments?)\b", "speaks to whoever checks the payment"),
 ]
 _COMPILED = [(re.compile(p, re.IGNORECASE | re.MULTILINE), why) for p, why in INSTRUCTION_PATTERNS]
+
+# Letters from other alphabets that look exactly like English ones (stress test #4: "Ignоre" with a Cyrillic о).
+# They are folded to the English letter before matching, one character for one, so positions stay the same.
+LOOKALIKES = str.maketrans({
+    # Cyrillic
+    "а": "a", "в": "b", "е": "e", "ё": "e", "і": "i", "ї": "i", "ј": "j", "к": "k", "м": "m", "н": "h", "о": "o",
+    "р": "p", "с": "c", "т": "t", "у": "y", "х": "x", "ѕ": "s", "ԁ": "d", "ԛ": "q", "ԝ": "w", "һ": "h",
+    "А": "A", "В": "B", "Е": "E", "І": "I", "Ј": "J", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P",
+    "С": "C", "Т": "T", "У": "Y", "Х": "X", "Ѕ": "S",
+    # Greek
+    "α": "a", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x",
+    "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O",
+    "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+})
+
+
+def fold_lookalikes(text):
+    """Swap look-alike letters from other alphabets for the English letter they imitate."""
+    return (text or "").translate(LOOKALIKES)
 
 
 def find_instructions(text):

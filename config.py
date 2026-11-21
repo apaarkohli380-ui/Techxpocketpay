@@ -47,6 +47,12 @@ DEFAULT_RULES = {
     "GUARDIAN_MIN_AGE": 16,
     # ...for any peer transfer above this many AED.
     "GUARDIAN_LIMIT_AED": 100,
+    # ---- Round 3 ----
+    # A payment waiting for a person (student or guardian) is cancelled after this many minutes with no answer.
+    # Safe default: nothing is paid. Escalated cases stay with staff.
+    "APPROVAL_TIMEOUT_MINUTES": 30,
+    # Students younger than this can have a weekly budget set by their guardian (Guardian section).
+    "BUDGET_MAX_AGE": 16,
 }
 
 # Allowed range for each rule, so the live editor cannot set nonsense values.
@@ -62,6 +68,8 @@ RULE_LIMITS = {
     "SPLIT_WINDOW_MINUTES": (1, 24 * 60),
     "SPLIT_TOTAL_LIMIT_AED": (1, 5000),
     "CANCEL_WINDOW_SECONDS": (10, 600),
+    "APPROVAL_TIMEOUT_MINUTES": (1, 24 * 60),
+    "BUDGET_MAX_AGE": (0, 25),
     "GUARDIAN_MIN_AGE": (10, 21),
     "GUARDIAN_LIMIT_AED": (0, 5000),
 }
@@ -106,6 +114,27 @@ PROVIDERS = [
      "key_env": "GEMINI_API_KEY", "model": "gemini-3.5-flash", "fallback_models": ["gemini-3.5-flash-lite"],
      "timeout": 12, "max_tokens": 1500},
 ]
+# Round 3 governance: a PIN per role (set real ones in .env for a pilot; these demo PINs are shown on screen).
+ROLE_PINS = {"student": os.getenv("STUDENT_PIN", "1111"), "guardian": os.getenv("GUARDIAN_PIN", "2222"),
+             "staff": os.getenv("STAFF_PIN", "3333")}
+SHOW_DEMO_PINS = os.getenv("SHOW_DEMO_PINS", "true").lower() == "true"
+# Signs the session cookie so a browser can't fake its role. Set FLASK_SECRET in .env / on Render.
+SECRET_KEY = os.getenv("FLASK_SECRET") or os.urandom(24).hex()
+# Round 3 rate limits per visitor per minute. On Render the visitor's IP comes from X-Forwarded-For.
+RATE_LIMITS = {"agent_per_min": int(os.getenv("RATE_AGENT_PER_MIN", "30")),
+               "signin_per_min": int(os.getenv("RATE_SIGNIN_PER_MIN", "8")),
+               "api_per_min": int(os.getenv("RATE_API_PER_MIN", "300"))}
+TRUST_PROXY = os.getenv("TRUST_PROXY", "0") == "1"
+
+# Round 3 cost estimate: USD per 1 million tokens (input, output), from public price lists checked 21 Nov 2026.
+# Groq GPT-OSS 120B $0.15 / $0.60, GPT-OSS 20B $0.075 / $0.30, Gemini 3.5 Flash $1.50 / $9.00 (paid tier;
+# the free tier costs $0). Ollama runs on your own computer: $0. Prices change often: re-check before quoting.
+PRICES_PER_MTOK = {"groq70": (0.15, 0.60), "groq8": (0.075, 0.30), "gemini": (1.50, 9.00), "ollama": (0.0, 0.0)}
+
+# Round 3: total time the AI chain may use for one answer. A provider whose timeout is longer than the time left is
+# skipped (the local Ollama model needs ~110 s on this laptop, so online it is only used if you raise this in .env).
+AI_CHAIN_BUDGET_SECONDS = float(os.getenv("AI_CHAIN_BUDGET_SECONDS", "30"))
+
 # Comma-separated provider ids to use, in order, e.g. "groq70,groq8,gemini,ollama".
 LLM_ORDER = [p.strip() for p in os.getenv("LLM_ORDER", "groq70,groq8,gemini,ollama").split(",") if p.strip()]
 # If every LLM fails, use the offline keyword analyzer (clearly labelled, NOT an LLM)

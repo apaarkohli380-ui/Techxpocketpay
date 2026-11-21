@@ -15,17 +15,24 @@ Shop payments (vendors) and small amounts are not affected.
 import config
 
 
-def approvals_needed(student, recipient_info, amount):
-    """Return a list of extra approver roles, e.g. ["guardian"], or [] if none are needed."""
+def approvals_needed(student, recipient_info, amount, recent_total=0):
+    """Return a list of extra approver roles, e.g. ["guardian"], or [] if none are needed.
+
+    recent_total = what this student sent the same person in the split-payment window (this payment
+    included). Using it means 60 + 60 can't dodge the AED 100 guardian limit by splitting.
+    """
     age = (student or {}).get("age")
     if age is None:
         return []
     is_peer = (recipient_info or {}).get("kind", "peer") != "vendor"
-    if age < config.rule("GUARDIAN_MIN_AGE") and is_peer and amount > config.rule("GUARDIAN_LIMIT_AED"):
+    counted = max(amount or 0, recent_total or 0)
+    if age < config.rule("GUARDIAN_MIN_AGE") and is_peer and counted > config.rule("GUARDIAN_LIMIT_AED"):
         return ["guardian"]
     return []
 
 
-def explain(student, amount):
+def explain(student, amount, recent_total=0):
+    what = (f"peer transfer of AED {amount:,.2f}" if (recent_total or 0) <= amount
+            else f"peer transfer of AED {amount:,.2f} (AED {recent_total:,.2f} to this person within the hour)")
     return (f"{student.get('handle')} is {student.get('age')}, under {int(config.rule('GUARDIAN_MIN_AGE'))}, and this is a "
-            f"peer transfer of AED {amount:,.2f}, over AED {config.rule('GUARDIAN_LIMIT_AED'):,.0f}: a guardian must approve")
+            f"{what}, over AED {config.rule('GUARDIAN_LIMIT_AED'):,.0f}: a guardian must approve")

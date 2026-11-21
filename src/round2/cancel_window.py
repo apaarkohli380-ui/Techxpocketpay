@@ -69,6 +69,12 @@ def release_due(conn):
             try:
                 db.update_payment_state(conn, r["case_id"], "RELEASED", "timer", reason)
                 n += 1
-            except db.StateChangeRefused:
-                pass          # e.g. not enough balance: stays put, the refusal is logged by the caller path
+            except db.StateChangeRefused as err:
+                # e.g. the student spent the money during the window: cancel cleanly instead of leaving the
+                # payment stuck forever (the student can no longer cancel it themselves)
+                try:
+                    db.update_payment_state(conn, r["case_id"], "CANCELLED", "timer",
+                                            f"cancel window ended but the payment could not be sent ({err}), so it was cancelled")
+                except db.StateChangeRefused:
+                    pass
     return n

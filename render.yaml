@@ -24,3 +24,11 @@ services:
         value: "true"
       - key: AI_MODE
         value: council
+      # Round 3 governance: a random secret signs the sign-in cookie; the real visitor IP comes from Render's proxy
+      - key: FLASK_SECRET
+        generateValue: true
+      - key: TRUST_PROXY
+        value: "1"
+      # demo PINs are shown on screen so judges can switch roles; set your own PINs and "false" for a real pilot
+      - key: SHOW_DEMO_PINS
+        value: "true"

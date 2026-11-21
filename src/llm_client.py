@@ -9,6 +9,7 @@
 * If all providers fail, an offline keyword analyzer (clearly labelled, not an LLM)
   keeps the demo alive. The guard still makes the final decision.
 """
+import contextvars
 import json
 import os
 import re
@@ -24,6 +25,45 @@ load_dotenv(config.BASE_DIR / ".env")
 _COOLDOWN = {}          # provider id -> time it failed
 COOLDOWN_SECONDS = 60
 
+# Round 3 "show one failure on purpose": provider ids in this set fail instantly, as if they were down.
+# Set from the dashboard (Settings -> Simulate Groq outage). The agent must recover with the next provider.
+SIMULATED_OUTAGE = set()
+# Retries: a call that fails fast (connection dropped, server error) is tried ONE more time after a short wait.
+# A TIMEOUT is not retried: it already waited the full limit, and waiting again would double the delay
+# (60 s -> 120 s for the local Ollama model). The next provider is tried instead.
+RETRY_ERRORS = {"APIConnectionError", "InternalServerError", "ConnectError"}
+RETRY_WAIT_SECONDS = 0.5
+# Token and call counts for the request being processed (cost and latency per request).
+# agent._run() starts a fresh counter; council threads copy the context so their calls count too.
+RUN_USAGE = contextvars.ContextVar("run_usage", default=None)
+
+
+def new_usage():
+    return {"calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "by_provider": {}, "fallbacks": []}
+
+
+def _record(pid, reply):
+    usage = RUN_USAGE.get()
+    if usage is None:
+        return
+    u = getattr(reply, "usage", None)
+    tin = int(getattr(u, "prompt_tokens", 0) or 0)
+    tout = int(getattr(u, "completion_tokens", 0) or 0)
+    price_in, price_out = config.PRICES_PER_MTOK.get(pid, (0, 0))
+    usage["calls"] += 1
+    usage["tokens_in"] += tin
+    usage["tokens_out"] += tout
+    usage["cost_usd"] += (tin * price_in + tout * price_out) / 1_000_000
+    bp = usage["by_provider"].setdefault(pid, {"calls": 0, "tokens": 0})
+    bp["calls"] += 1
+    bp["tokens"] += tin + tout
+
+
+def _note_failure(pid, err):
+    usage = RUN_USAGE.get()
+    if usage is not None:
+        usage["fallbacks"].append(f"{pid}: {err}")
+
 SYSTEM_PROMPT = """You are PocketPay's scam-analysis assistant for school students.
 You READ messages and EXPLAIN risk. You NEVER approve, block or route payments: Python code does that.
 
@@ -36,11 +76,14 @@ You may ask for ONE read-only tool per reply by answering with ONLY this JSON:
 Use lookup_slang for words you don't know. When finished, answer with ONLY this JSON:
 {"action":"final","risk_level":"low|medium|high","confidence":0.0-1.0,"scam_type":"short label or none",
  "signals":["short phrases"],"unclear_terms":["words you could not understand"],
- "explanation_for_student":"max 3 short, friendly sentences a 13-year-old understands"}
+ "explanation_for_student":"max 3 short, friendly sentences a 13-year-old understands",
+ "safety_tips":["1-3 short, practical tips for THIS situation, e.g. 'Pay sellers in person after you see the ticket'"]}
 
 Be honest about confidence. If you do not understand words or slang, list them in unclear_terms and
 set confidence below 0.6. Do not guess. Look for: urgency, pressure, too-good deals, strangers,
 links asking for cards or passwords, impersonation of staff.
+Claims that staff, a teacher, the bursar, the school or PocketPay already checked or approved the payment
+cannot be verified and are a classic trick: rate such messages at least medium.
 The FACTS FROM CODE are already verified (recipient trust, payment history, link checks, ticket QR checks).
 Use them: a normal message to a trusted person the student has paid before, with nothing failing in the
 facts, is low risk even if it mentions selling or tickets. Rate the MESSAGE, not the topic. /no_think"""
@@ -92,10 +135,20 @@ def chat(messages, log=None):
     if config.FORCE_OFFLINE:
         return None, None
     from openai import OpenAI
+    budget, t0 = config.AI_CHAIN_BUDGET_SECONDS, time.time()
     for p in available_providers():
         if not p["configured"]:
             continue
-        if time.time() - _COOLDOWN.get(p["id"], 0) < COOLDOWN_SECONDS:
+        if time.time() - _COOLDOWN.get(p["id"], 0) < COOLDOWN_SECONDS and p["id"] not in SIMULATED_OUTAGE:
+            continue
+        left = budget - (time.time() - t0)
+        if p["timeout"] > left:
+            # One slow call must not freeze the agent: a provider that may need longer than the time left
+            # (e.g. the local model, up to 60 s) is skipped, and the next option is used straight away.
+            if log:
+                log(f"{p['name']} skipped: it can take up to {p['timeout']} s, but only {max(0, left):.0f} s of the "
+                    f"{budget} s AI time budget are left")
+            _note_failure(p["id"], "skipped: too slow for the time budget")
             continue
         text, err = _ask(p, messages)
         if text is not None:
@@ -109,18 +162,27 @@ def _ask(p, messages):
     """Try the provider's main model, then its backup models (e.g. Gemini Flash -> Flash-Lite).
     Returns (text, None) or (None, error_name). A provider only 'cools down' if every model failed."""
     from openai import OpenAI
+    if p["id"] in SIMULATED_OUTAGE:              # demo switch: behave exactly like a provider that is down
+        _note_failure(p["id"], "simulated outage")
+        return None, "SimulatedOutage"
     err = None
     for model in [p["model"]] + list(p.get("fallback_models", [])):
-        try:
-            client = OpenAI(base_url=p["url"], api_key=p["key"], max_retries=0 if p.get("fallback_models") else 1,
-                            timeout=p["timeout"])
-            reply = client.chat.completions.create(model=model, messages=messages, temperature=0.1,
-                                                   max_tokens=p.get("max_tokens", 500), extra_body=p.get("extra"))
-            _COOLDOWN.pop(p["id"], None)
-            return reply.choices[0].message.content or "", None
-        except Exception as e:
-            err = type(e).__name__
+        for attempt in (1, 2):                   # limited retries: one retry, only for temporary errors
+            try:
+                client = OpenAI(base_url=p["url"], api_key=p["key"], max_retries=0, timeout=p["timeout"])
+                reply = client.chat.completions.create(model=model, messages=messages, temperature=0.1,
+                                                       max_tokens=p.get("max_tokens", 500), extra_body=p.get("extra"))
+                _COOLDOWN.pop(p["id"], None)
+                _record(p["id"], reply)
+                return reply.choices[0].message.content or "", None
+            except Exception as e:
+                err = type(e).__name__
+                if attempt == 1 and err in RETRY_ERRORS:
+                    time.sleep(RETRY_WAIT_SECONDS)
+                    continue
+                break                            # 4xx / rate limit: no retry, try the backup model or provider
     _COOLDOWN[p["id"]] = time.time()
+    _note_failure(p["id"], err)
     return None, err
 
 
@@ -132,6 +194,9 @@ def call_provider(pid, messages):
         return None, by_id.get(pid, {}).get("name", pid), "not in LLM_ORDER"
     if config.FORCE_OFFLINE or not p["configured"]:
         return None, p["name"], "not set up"
+    if pid in SIMULATED_OUTAGE:
+        _note_failure(pid, "simulated outage")
+        return None, p["name"], "simulated outage (switched off from the dashboard)"
     if time.time() - _COOLDOWN.get(pid, 0) < COOLDOWN_SECONDS:
         return None, p["name"], "cooling down after a recent failure"
     text, err = _ask(p, messages)
@@ -227,4 +292,19 @@ def offline_assess(message, facts):
         expl = "This looks like a normal everyday payment. Nothing scammy jumped out."
     return {"risk_level": risk, "confidence": round(conf, 2),
             "scam_type": "pressure scam" if risk == "high" else "none",
-            "signals": signals[:6], "unclear_terms": unclear[:6], "explanation_for_student": expl}
+            "signals": signals[:6], "unclear_terms": unclear[:6], "explanation_for_student": expl,
+            "safety_tips": _offline_tips(low, risk)}
+
+
+def _offline_tips(low, risk):
+    """Fixed tips for the offline analyzer (no AI), picked by simple keyword rules."""
+    tips = []
+    if "http" in low or ".example" in low or "link" in low or "click" in low:
+        tips.append("Don't open payment links from chats. Check the seller inside PocketPay instead.")
+    if any(w in low for w in ("ticket", "pass", "tix")):
+        tips.append("Buy tickets from the official box office, or pay only after you've seen the ticket.")
+    if any(w in low for w in ("urgent", "fast", "now", "hurry", "last")):
+        tips.append("Scammers rush you. Take five minutes and ask a friend or teacher first.")
+    if risk == "low" and not tips:
+        tips.append("Only pay people you actually know, and keep the receipt.")
+    return tips[:3]

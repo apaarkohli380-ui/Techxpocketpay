@@ -13,7 +13,43 @@ from src import db
 
 # handle, name, balance, age (age is used by the HS-1.5 guardian rule)
 STUDENTS = [("@aisha_s", "ASK", 1000.0, 17), ("@ravi_p", "Ravi P. (synthetic)", 250.0, 18),
-            ("@zara_k", "Zara K. (synthetic)", 500.0, 15)]
+            ("@zara_k", "Zara K. (synthetic)", 500.0, 15),
+            # Round 3: four more younger students, so each guardian persona has a ward
+            ("@dev_p", "Dev P. (synthetic)", 300.0, 14), ("@noor_a", "Noor A. (synthetic)", 200.0, 13),
+            ("@sami_b", "Sami B. (synthetic)", 350.0, 14), ("@lily_c", "Lily C. (synthetic)", 400.0, 15)]
+
+# Round 3: guardian personas (all synthetic), each linked to one student under 16
+GUARDIANS = [("Mrs Fatima Khan", "Mother", "fatima.khan@family.example", "+971 50 *** 1201", "@zara_k"),
+             ("Mr Rajesh Patel", "Father", "rajesh.patel@family.example", "+971 55 *** 3402", "@dev_p"),
+             ("Ms Layla Haddad", "Aunt (legal guardian)", "layla.haddad@family.example", "+971 52 *** 7703", "@noor_a"),
+             ("Mr Daniel Okoye", "Father", "daniel.okoye@family.example", "+971 56 *** 5504", "@sami_b"),
+             ("Mrs Mei Chen", "Mother", "mei.chen@family.example", "+971 50 *** 9905", "@lily_c")]
+# weekly budgets set by those guardians (Lily's mother hasn't set one yet)
+BUDGETS = [("@zara_k", 400.0), ("@dev_p", 150.0), ("@noor_a", 100.0), ("@sami_b", 120.0)]
+# wallet history before the demo: (student, recipient, amount, state, days ago, note)
+PAST = [
+    ("@zara_k", "@campus_canteen", 15, "CLEARED", 2, "lunch"), ("@zara_k", "@campus_canteen", 12, "CLEARED", 4, "snack"),
+    ("@zara_k", "@campus_bookstore", 35, "CLEARED", 5, "art supplies"), ("@zara_k", "@maya_r", 40, "CLEARED", 9, "class trip share"),
+    ("@zara_k", "@campus_canteen", 18, "CLEARED", 10, "lunch"), ("@zara_k", "@book_swap_club", 25, "CLEARED", 12, "used novels"),
+    ("@zara_k", "@campus_tix_99", 50, "ESCALATED", 11, "concert ticket scam, stopped"),
+    ("@dev_p", "@campus_canteen", 20, "CLEARED", 1, "lunch"), ("@dev_p", "@deal_drop_77", 60, "CLEARED", 3, "sneakers deal"),
+    ("@dev_p", "@campus_canteen", 15, "CLEARED", 4, "lunch"), ("@dev_p", "@campus_bookstore", 15, "CLEARED", 6, "notebook"),
+    ("@dev_p", "@quickdeals_new", 45, "PENDING_CONFIRMATION", 2, "cancelled by student"), ("@dev_p", "@campus_canteen", 30, "CLEARED", 9, "lunches"),
+    ("@dev_p", "@omar_k", 60, "CLEARED", 11, "gaming money"),
+    ("@noor_a", "@campus_canteen", 25, "CLEARED", 1, "lunch"), ("@noor_a", "@book_swap_club", 30, "CLEARED", 2, "books"),
+    ("@noor_a", "@campus_canteen", 20, "CLEARED", 3, "lunch"), ("@noor_a", "@campus_bookstore", 20, "CLEARED", 5, "calculator"),
+    ("@noor_a", "@prize_desk", 20, "ESCALATED", 6, "prize fee scam, stopped"), ("@noor_a", "@campus_canteen", 22, "CLEARED", 8, "lunch"),
+    ("@sami_b", "@campus_canteen", 18, "CLEARED", 2, "lunch"), ("@sami_b", "@zeph_rx", 25, "CLEARED", 4, "football kit share"),
+    ("@sami_b", "@campus_canteen", 17, "CLEARED", 6, "lunch"), ("@sami_b", "@campus_bookstore", 40, "CLEARED", 10, "textbook"),
+    ("@lily_c", "@campus_canteen", 22, "CLEARED", 1, "lunch"), ("@lily_c", "@fest_resale_jo", 70, "CLEARED", 3, "resale ticket"),
+    ("@lily_c", "@campus_bookstore", 48, "CLEARED", 5, "art set"), ("@lily_c", "@campus_canteen", 20, "CLEARED", 8, "lunch"),
+    ("@lily_c", "@deal_drop_77", 35, "CLEARED", 12, "earbuds"),
+]
+# caller database for the call guard: number (digits only, with country code), label, kind, verified, scam reports
+PHONE_NUMBERS = [("+97141234567", "Campus front office", "school", 1, 0), ("+97145550100", "PocketPay support (official)", "official", 1, 0),
+                 ("+97142223344", "Campus Canteen", "business", 1, 0), ("+971550001234", "Fake 'PocketPay Security'", "scam", 0, 12),
+                 ("+447700900123", "Prize-draw caller", "scam", 0, 7), ("+971529998888", "Fake police / fines caller", "scam", 0, 5),
+                 ("+8823456789", "Premium-rate number", "scam", 0, 3)]
 
 # handle, display, kind, verified, trust, age_days, scam_reports, simulate_timeout
 RECIPIENTS = [
@@ -31,6 +67,9 @@ RECIPIENTS = [
     ("@fest_resale_jo", "Jo (resale)", "peer", 0, 65, 40, 0, 0),
     ("@maya_r", "Maya R. (verified classmate)", "peer", 1, 90, 400, 0, 0),
     ("@quickdeals_new", "quickdeals_new", "peer", 0, 20, 1, 0, 0),
+    # Round 3 presets so every tier has 5: an unverified pop-up food stall and a student swap club (medium risk)
+    ("@canteen_xyz", "Canteen XYZ (pop-up stall)", "vendor", 0, 55, 20, 0, 0),
+    ("@book_swap_club", "Book Swap Club", "peer", 0, 50, 30, 0, 0),
 ]
 HISTORY = [("@aisha_s", "@campus_canteen", 41), ("@aisha_s", "@omar_k", 6), ("@aisha_s", "@zeph_rx", 2),
            ("@aisha_s", "@campus_bookstore", 3), ("@aisha_s", "@maya_r", 3), ("@zara_k", "@maya_r", 3)]
@@ -169,7 +208,8 @@ def seed(conn=None, make_images=True):
     conn = conn or db.connect()
     conn.executescript(";".join(f"DROP TABLE IF EXISTS {t}" for t in [
         "students", "recipients", "payment_history", "transactions", "cases", "decision_log", "link_checks",
-        "domain_registry", "tickets", "ticket_uploads", "alerts"]))
+        "domain_registry", "tickets", "ticket_uploads", "alerts",
+        "guardians", "budgets", "past_payments", "guardian_reports", "phone_numbers", "calls", "app_messages"]))
     db.init_schema(conn)
     with conn:
         conn.executemany("INSERT INTO students VALUES (?,?,?,?)", STUDENTS)
@@ -177,6 +217,19 @@ def seed(conn=None, make_images=True):
         conn.executemany("INSERT INTO payment_history VALUES (?,?,?)", HISTORY)
         conn.executemany("INSERT INTO domain_registry VALUES (?,?,?,?,?,?)", DOMAINS)
         conn.executemany("INSERT INTO tickets VALUES (?,?,?,?,?)", TICKETS)
+        D = lambda days: (datetime.now(timezone.utc) - timedelta(days=days, hours=3)).isoformat(timespec="seconds")
+        conn.executemany("INSERT INTO guardians (name, relation, email, phone, student_handle, created_at) VALUES (?,?,?,?,?,?)",
+                         [(*g, D(30)) for g in GUARDIANS])
+        conn.executemany("INSERT INTO budgets VALUES (?,?,?,?)",
+                         [(h, b, next(g[0] for g in GUARDIANS if g[4] == h), D(20)) for h, b in BUDGETS])
+        conn.executemany("INSERT INTO past_payments (student_handle, recipient, amount_aed, state, ts, note) VALUES (?,?,?,?,?,?)",
+                         [(s, r, a, st, D(d), n) for s, r, a, st, d, n in PAST])
+        conn.executemany("INSERT INTO phone_numbers (number, label, kind, verified, scam_reports) VALUES (?,?,?,?,?)", PHONE_NUMBERS)
+        # an earlier scam call to Zara, so her guardian's report has one to show
+        conn.execute("INSERT INTO calls (ts, student_handle, number, duration_s, verdict, categories, summary, evidence, ai) "
+                     "VALUES (?,?,?,?,?,?,?,?,?)", (D(3), "@zara_k", "+971550001234", 64, "SCAM", "scam, phishing, pressure",
+                     "Caller claimed to be PocketPay Security and asked for a one-time code.", "\"read me the code we just sent\"",
+                     "seeded"))
         # Someone else already listed ticket FRF26-0003 for sale -> a second seller = duplicate
         conn.execute("INSERT INTO ticket_uploads (image_hash, code, seller, ts) VALUES (?,?,?,?)",
                      ("seeded", sign_ticket("FRF26-0003"), "@ravi_p", db.now_iso()))
@@ -193,6 +246,8 @@ def seed(conn=None, make_images=True):
                     "This case was already waiting for the student before the demo began.", commit=False)
     if make_images:
         make_ticket_images()
+        from src.round3 import qr_scan
+        qr_scan.make_samples()       # Round 3: 'scan me' posters for the QR & link scanner
     with open(config.DATA_DIR / "scenarios.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=SCENARIO_FIELDS)
         w.writeheader()

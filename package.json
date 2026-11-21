@@ -8,6 +8,7 @@
     "setup": "node scripts/dev.js --setup-only",
     "test": "node scripts/dev.js --run -m pytest -q",
     "demo": "node scripts/dev.js --run cli.py --demo",
-    "seed": "node scripts/dev.js --run -m src.seed"
+    "seed": "node scripts/dev.js --run -m src.seed",
+    "simulate": "node scripts/dev.js --run scripts/simulate_round2.py"
   }
 }

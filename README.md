@@ -36,6 +36,8 @@ PocketPay:
 | **Custom message tester** | Check a payment, "+ Write your own" | Judges can type their own scam message. |
 | **Exportable decision log** | "Download decision log (JSON)" | Every input, tool call, decision and approver for one case. |
 | **Offline mode** | `llm_client.offline_assess` | If the Wi-Fi and every LLM fail, a clearly labelled keyword analyzer (not an LLM) keeps the demo running. |
+| **Round 2 curveballs** | Round 2 curveballs page, `src/round2/` | Split payments, lookalike vendors, messages that talk to the AI, a cancel window, guardian approval. See [ROUND2.md](ROUND2.md). |
+| **Round 3: pilot-ready** | Three safety cases, Load test, Staff → Audit trail and Cost, QR & link scanner, `src/round3/` | Burst test with a live AI outage, a 30-min approval timeout, audit-log CSV, measured cost and latency, AI safety tips, 15 preset recipients, an experimental inbox scanner (with consent). See [ROUND3.md](ROUND3.md). |
 
 ---
 

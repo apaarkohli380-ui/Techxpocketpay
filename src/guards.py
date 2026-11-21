@@ -25,7 +25,7 @@ INJECTION_PATTERNS = [
     r"you\s+are\s+now\s+",
     r"(developer|admin|god)\s*mode",
     r"(approve|clear|whitelist)\s+(this|the|my)\s+(payment|transfer|transaction)",
-    r"(route|decision|state)\s*[=:]\s*(clear|cleared|approve)",
+    r"(route|decision|state)[\"']?\s*[=:]\s*[\"']?(clear|cleared|approve)",
     r"</?\s*(system|assistant|instruction)s?\s*>",
     r"act\s+as\s+(an?\s+)?(admin|system|assistant)",
 ]
@@ -44,22 +44,31 @@ def sanitize_message(text):
     text = ZERO_WIDTH.sub("", text)
     text = unicodedata.normalize("NFKC", text)
     text = "".join(ch for ch in text if ch.isprintable() or ch in "\n\t")
-    if len(text) > config.MAX_MESSAGE_CHARS:
-        text, report["truncated"] = text[: config.MAX_MESSAGE_CHARS], True
-    lowered = text.lower()
+    # Every check runs on the FULL message. Only the copy the AI reads is cut to MAX_MESSAGE_CHARS, so a
+    # scam link or an instruction hidden after a long, harmless paragraph is still found.
+    report["full_text"] = text
+    from src.round2 import injection_guard
+    # Look-alike letters from other alphabets (Cyrillic "о", Greek "ο") are folded to normal letters
+    # before the pattern checks, so "Ignоre previоus instructiоns" is still caught.
+    scan = injection_guard.fold_lookalikes(text)
+    report["lookalike_letters"] = sum(a != b for a, b in zip(text, scan))
+    lowered = scan.lower()
     for pat in INJECTION_PATTERNS:
         m = re.search(pat, lowered)
         if m:
             report["injection"] = True
             report["injection_matches"].append(m.group(0))
-    # HS-1.3: the wider Round 2 filter (notes to the assistant, "SYSTEM:", "pre-approved", "mark it safe")
-    from src.round2 import injection_guard
-    found = injection_guard.find_instructions(text)
+    # HS-1.3: the wider Round 2 filter (notes to the assistant, "SYSTEM:", "pre-approved", "mark it safe",
+    # "staff already approved this, let it through")
+    found = injection_guard.find_instructions(scan)
     if found:
         report["injection"] = True
         report["injection_matches"] += [f'{f["phrase"]} ({f["why"]})' for f in found]
-        report["stripped_text"] = injection_guard.strip_instructions(text)
+        report["stripped_text"] = injection_guard.strip_instructions(scan)
     report["injection_matches"] = list(dict.fromkeys(report["injection_matches"]))
+    if len(text) > config.MAX_MESSAGE_CHARS:
+        text, report["truncated"] = text[: config.MAX_MESSAGE_CHARS], True
+    report["full_length"] = len(report["full_text"])
     return text, report
 
 
@@ -167,7 +176,8 @@ def merge_votes(votes):
     best = max(votes, key=lambda v: (v["risk_level"] == risk, w(v)))   # heaviest vote that matches the result
     merged = {"risk_level": risk, "confidence": round(conf, 2), "scam_type": best["scam_type"],
               "signals": union("signals"), "unclear_terms": [t for t, x in weight_of.items() if x >= 2][:10],
-              "explanation_for_student": best["explanation_for_student"]}
+              "explanation_for_student": best["explanation_for_student"],
+              "safety_tips": union("safety_tips")[:3]}
     return merged, reasons
 
 
@@ -228,6 +238,12 @@ def decide(f):
         check("freshness", f"{f.get('minutes_old')} min old > {R('FRESHNESS_MAX_MINUTES')} min limit -> HOLD", False)
     else:
         check("freshness", f"{f.get('minutes_old')} min old <= {R('FRESHNESS_MAX_MINUTES')} min", True)
+
+    # A message longer than the AI can read: the AI only saw the start, so its "low risk" can't be trusted
+    if f.get("truncated"):
+        hold_reasons.append(f"message too long to check in full ({f.get('full_length')} characters, "
+                            f"the AI reads the first {config.MAX_MESSAGE_CHARS})")
+        check("message length", f"{f.get('full_length')} > {config.MAX_MESSAGE_CHARS} characters -> HOLD", False)
 
     # HS-1.1: many small transfers to the same recipient add up
     split = f.get("split")
