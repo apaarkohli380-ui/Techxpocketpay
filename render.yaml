@@ -2,7 +2,7 @@
 # Render asks for the two API keys below; they are stored on Render, never in this repo.
 services:
   - type: web
-    name: Techxpocketpay
+    name: apaar-pocketpay-26
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
