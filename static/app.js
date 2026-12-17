@@ -55,6 +55,7 @@ const STAFF_ONLY = ["/api/reset", "/api/demos/remove", "/api/run_all", "/api/bur
 async function signInFor(path, body) {
   try {
     if (path === "/api/custom" && body?.sender && _who?.role !== "staff") await ensureRole("student", body.sender);
+    else if (path === "/api/call/analyze" && body?.final && body?.student && _who?.role !== "staff") await ensureRole("student", body.student);
     else if (STAFF_ONLY.includes(path)) await ensureRole("staff");
   } catch (e) { /* no demo PINs: the server's answer explains what to sign in as */ }
 }
@@ -1162,7 +1163,7 @@ async function runInbox(body) {
       <div class="hi"><b>${esc(r.high)}</b><small>likely scams</small></div><div><b>${esc(r.medium)}</b><small>be careful</small></div></div>
     <p class="hint" style="margin-top:0">AI: ${esc(r.ai)} · Messages were not saved.</p>
     ${watch}
-    <div class="msgs">${r.results.map((m) => `<div class="msg ${esc(m.level)}"><div class="mh"><span class="pill ${LEVEL_PILL[m.level]}">${esc(m.level === "none" ? "no money asked" : m.level)}</span><b>${esc(m.sender)}</b><small>${esc(m.channel)}${m.subject ? " · " + esc(m.subject) : ""}</small>${m.link ? `<a class="gm-open" href="${esc(m.link)}" target="_blank" rel="noopener">Open in Gmail</a>` : ""}</div>
+    <div class="msgs">${r.results.map((m) => `<div class="msg ${esc(m.level)}"><div class="mh"><span class="pill ${LEVEL_PILL[m.level]}">${esc(m.level === "none" ? "nothing risky" : m.level)}</span><b>${esc(m.sender)}</b><small>${esc(m.channel)}${m.subject ? " · " + esc(m.subject) : ""}</small>${m.link ? `<a class="gm-open" href="${esc(m.link)}" target="_blank" rel="noopener">Open in Gmail</a>` : ""}</div>
       <p>${esc(m.preview)}</p>${m.signs.length ? `<div class="tags">${m.signs.map((s) => `<span>${esc(s)}</span>`).join("")}</div>` : ""}
       ${m.ai ? `<p class="m-ai"><span class="tag-ai">AI</span> ${esc(m.ai.reason)} <i>Tip: ${esc(m.ai.tip)}</i></p>` : ""}</div>`).join("")}</div>`;
 }

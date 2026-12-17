@@ -8,9 +8,29 @@ Audit date: 17 December 2026. Commit audited: `24c6eca` (plus uncommitted `.env.
 
 All experiments ran in-process against a **throwaway copy** of the database, so the demo data was not touched. API keys, secrets and personal data are redacted: none appear below. All student, guardian, recipient and phone data in the project is synthetic.
 
-## Update: two fixes made after the audit
+## Update: fixes and a full re-check after the audit (17 December 2026)
 
-The sections below describe the project **as audited**. Two of the problems found have since been fixed. The suite now has **173 tests: 173 passed, 0 failed** (VERIFIED, ran `pytest -q`).
+The numbered sections below describe the project **as first audited**. This update lists what was fixed afterwards and what a full re-check found.
+- **Tests:** the suite now has **175 tests: 175 passed, 0 failed** (VERIFIED, ran `pytest -q`).
+- **Where the re-check ran:** a separate copy of the app on port 8502 with a throwaway database and the real AI. The demo database was not touched.
+
+### Re-check results (VERIFIED, real AI)
+
+| Check | Result |
+|---|---|
+| 20 demo scenarios (`/api/run_all`) | **20/20** ended in the expected state |
+| 25 Round 2 simulations (`scripts/simulate_round2.py`, now signing in per role) | **25/25** passed |
+| Feature checks over HTTP (payments, access, guardian, link, ticket, QR, call guard, inbox, Buddy, staff) | **40/40 work**: 38 passed first time; 1 was a field-name mistake in my check script; 1 was a real bug, fixed (item 4 below) |
+| AI council on single checks | **Groq GPT-OSS 120B + Gemini Flash both answering**; 6 custom checks: median **1.9 s**, about **$0.0023** per check at list price |
+| Groq Whisper speech-to-text | a spoken test clip (Windows text-to-speech) was transcribed correctly in 0.7 s |
+| In the browser (app on port 8502) | "Write your own" payment, inbox consent and scan, and end-of-call save all worked, with the app signing in by itself; no console errors |
+
+**Limit found: free-tier rate limits.** Running the 20 scenarios back to back (about 40 seconds) hit the free plans' per-minute limits (HTTP 429):
+- Groq stopped answering from S10, then Gemini from S17. S17–S20 were judged by the offline keyword rules.
+- All 20 still ended correctly. The safe fallback works, but at real volume a paid plan or pacing is needed.
+- Mean cost over the run was $0.002 per check; median latency 1.95 s, max 3.3 s.
+
+### Fixes
 
 1. **Sign-in on write endpoints (VERIFIED, `app.py`, `tests/test_audit_fixes.py`).**
    - **Staff only now:** adding recipients or students, reset, remove demos, run all scenarios, the load test, the AI-outage switch, the AI mode switch, and the audit log (`/api/audit`, `/api/audit.csv`).
@@ -27,7 +47,20 @@ The sections below describe the project **as audited**. Two of the problems foun
 2. **Groq no longer skipped in the fallback chain (VERIFIED, `src/llm_client.py` `chat()`).**
    - **What changed:** a provider is now skipped only if its timeout is longer than the **whole** 30 s budget (e.g. Ollama, 60 s), or if under 3 s of the budget is left. Every other call runs with its timeout cut to the time left.
    - **Real run:** both Groq models are now actually asked ("failed (AuthenticationError): trying the next provider"), then Gemini answers.
-   - **Still open:** the Groq key in `.env` is still rejected (401), so Groq answers nothing until a valid key is set there. Ollama is still never used with the default 30 s budget.
+   - **Still open:** Ollama is still never used with the default 30 s budget.
+3. **Groq key rejected: cause found and fixed (VERIFIED).**
+   - **Cause:** the 401s were not a bad project key. An **older Groq key set for the whole Windows user account** (a user environment variable) was overriding the valid key in `.env`, because `load_dotenv` never replaces a variable that is already set.
+   - **Fix:** `src/llm_client.py` now gives the Groq and Gemini keys in the project's `.env` priority. A host with no `.env`, such as Render, keeps its own settings.
+   - **Result:** Groq answers again (see the re-check above).
+   - **Still open:** the old Windows variable is still there. Remove it if nothing else uses it. No key values appear in this report.
+4. **Inbox scanner missed login-phishing emails (VERIFIED, `src/round3/inbox_scan.py`).**
+   - **What was wrong:** only messages that mention money were checked. "Your wallet is locked. Verify now at http://pocketpay-secure.example/login or lose your balance today" got **no warning at all**, pasted or uploaded as `.eml`.
+   - **Fix:** messages with a link or an account threat (locked, suspended, verify, log in, your balance) are now checked too.
+   - **Result:** that email is now **high** (code: pressure, account threat, unchecked link; Groq: "phishing link requesting login credentials"). Normal messages stay "nothing risky". New test added.
+5. **Saving a call needed no sign-in (VERIFIED, `app.py` `/api/call/analyze`).**
+   - **What was wrong:** ending a call with `final=true` sends the student a warning, raises an alert and adds a scam report to the phone number, and anyone could do it for any student.
+   - **Fix:** saving now needs that student signed in, or staff. Live analysis during a call stays open.
+   - **Impact before the fix:** payment rules never read phone numbers, so this could not change a payment decision.
 
 ---
 
@@ -208,7 +241,7 @@ For a recipient or amount that fails a code rule, the payment is held regardless
 | Every AI down (simulated) | HOLD | 0.2 s | Straight to the offline analyzer; safe default HOLD. |
 
 **Defects found (VERIFIED):**
-1. **The project's configured Groq key is currently rejected (HTTP 401)** for both Groq models. Direct probe: `groq70 FAIL AuthenticationError 401`, `groq8 FAIL AuthenticationError 401`. Today the "two-model council" runs on **Gemini alone**, which **CLAIMED** materials still describe as Groq + Gemini. The key value is not shown here.
+1. **(Cause found and fixed since; see Update item 3.)** **The project's configured Groq key is currently rejected (HTTP 401)** for both Groq models. Direct probe: `groq70 FAIL AuthenticationError 401`, `groq8 FAIL AuthenticationError 401`. Today the "two-model council" runs on **Gemini alone**, which **CLAIMED** materials still describe as Groq + Gemini. The key value is not shown here.
 2. **Bug (fixed since; see Update):** in `chat()`, a provider is skipped when `p["timeout"] > left` (`llm_client.py:145`). Groq's timeout is 30 s and the budget is 30 s, so `left` is always slightly under 30 and **Groq is always skipped in the chain**. The log reads "only 30 s of the 30.0 s AI time budget are left". This affects chain and smart modes, Buddy, QR explanations and the inbox AI pass. Council mode is unaffected because it calls members directly.
 3. **Gemini Flash-Lite** (the backup model) returned **503** in a direct probe.
 4. **Ollama** answered one word in **36.6 s**. Its 60 s timeout exceeds the 30 s budget, so it is **never used** with the default settings.
@@ -273,9 +306,9 @@ The test suite checks these rules (`test_round2`, `test_family_calls`, `test_rev
 
 | Agent | Status | Evidence |
 |---|---|---|
-| **Call guard** | **Partly built.** | **Working (VERIFIED):** the number lookup (seeded DB: verified, reported, spoof one digit off, premium, hidden), the transcript analysis (ran in this project with real Groq and Gemini on sample transcripts; tests pass), the in-app message and the number report count. **Unverified:** the live microphone transcription was never exercised by me. The browser Web Speech path depends on the browser vendor's speech service; the Groq Whisper fallback (`call_guard.transcribe`) was never executed, and Groq's key is currently rejected. **Not telephony:** there is no call interception; the student puts the phone on speaker next to the laptop. No speaker separation. |
+| **Call guard** | **Partly built.** | **Working (VERIFIED):** the number lookup (seeded DB: verified, reported, spoof one digit off, premium, hidden), the transcript analysis (ran in this project with real Groq and Gemini on sample transcripts; tests pass), the in-app message and the number report count. **Groq Whisper backup (VERIFIED in the re-check):** a spoken test clip was transcribed correctly. **Unverified:** live microphone capture in a browser; the browser Web Speech path depends on the browser vendor's speech service. **Not telephony:** there is no call interception; the student puts the phone on speaker next to the laptop. No speaker separation. |
 | **QR / link checker** | **Working on synthetic data; partial for real use.** | **VERIFIED:** decodes the 6 generated sample posters and classifies them correctly (tests). The link checker **never fetches real web pages**: it looks domains up in a 7-row `domain_registry` and reads local files from `fake_sites/` (`link_checker.py:92–115`). A real-world link only gets name heuristics (lookalike, raw IP, punycode, "not in registry"). |
-| **Inbox scanner** | **Partly built.** | **VERIFIED:** the demo inbox, pasted text, `.eml`/chat-export parsing, scoring and one AI pass all work (tests, and runs earlier in the project). The Gmail reader requests `gmail.readonly` only (`gmail_reader.py:24`) and is tested against a fake Gmail. A real connect-and-scan happened once on the owner's laptop (server log only; **I did not see its results**). **Consent is one global flag** in `settings` (`inbox_scan.py:73–91`), not per student, and anyone can switch it on without signing in (section 12). |
+| **Inbox scanner** | **Partly built.** | **VERIFIED:** the demo inbox, pasted text, `.eml`/chat-export parsing, scoring and one AI pass all work (tests, and the re-check). **It missed login-phishing emails that ask for no money; fixed since (Update item 4).** The Gmail reader requests `gmail.readonly` only (`gmail_reader.py:24`) and is tested against a fake Gmail. A real connect-and-scan happened once on the owner's laptop (server log only; **I did not see its results**). **Consent is one global flag** in `settings` (`inbox_scan.py:73–91`), not per student, and anyone could switch it on without signing in (now needs a signed-in student; see Update). |
 | **Weekly report** | **Partly built.** | **VERIFIED:** reports are generated once per finished week when the app is next used (`guardians.generate_due`), plus "send me a report now", with real aggregates. **No email or notification is sent anywhere**: there is no mail code in the project. Yet the guardian page says "Weekly report goes to <email>" and "Every Monday, automatically", which is **misleading UI text**. |
 
 ## 9. Integration with a school wallet
@@ -355,7 +388,7 @@ The test suite checks these rules (`test_round2`, `test_family_calls`, `test_rev
    - **reset or wiped the database.**
 
    The role and PIN checks protect only approvals, rules, guardian pages and staff actions. On the public Render site this is open to anyone with the link, and the demo PINs are displayed.
-2. **The core "two independent AIs" story is not what is running.** The Groq key is rejected, Groq is skipped by a bug in the chain, Ollama is never reached, and in 5 of 22 measured checks no model answered at all (offline keyword rules instead).
+2. **The core "two independent AIs" story is not what is running** (fixed since: both now answer; see Update). The Groq key is rejected, Groq is skipped by a bug in the chain, Ollama is never reached, and in 5 of 22 measured checks no model answered at all (offline keyword rules instead).
 3. **Injection defence is regex-deep.** 7 of 16 attempts passed the filter, and the model rated 4 of the 5 it saw as low risk (the payments cleared). The safety rests on the deterministic rules, which is a good design, but the "message that talks to the AI is caught" claim does not hold for encoded or non-English text.
 4. **No evidence on real scams or real users.** All tests run offline with fake model answers. The "25/25" simulations replay scenarios the authors wrote. There is no labelled dataset, no false-positive or false-negative rate, and no user testing.
 5. **No real wallet, email or telephony, and fragile hosting.** Money is a SQLite column. Weekly reports are never emailed (despite UI text saying they are). The call guard relies on a speakerphone next to a laptop. Data, sessions and rate limits live in one process and, on the free host, can vanish on restart.
@@ -369,7 +402,7 @@ The test suite checks these rules (`test_round2`, `test_family_calls`, `test_rev
 | Rules-based decision (Clear/Hold/Escalate) | working | `guards.py:184–342`; 155 tests; fake approving model still HOLDs (§3) |
 | AI cannot approve directly | working | schema drops `decision`; gateway re-check refused a forced clear (§3) |
 | Single write gateway with rollback | working | `db.py` `update_payment_state`; tests; refused illegal moves (§3) |
-| AI council (Groq + Gemini) | partial | Groq key 401 → Gemini only; 17/22 checks got an AI answer (§5, §6) |
+| AI council (Groq + Gemini) | working (free-tier limits) | both answer after the key fix; 20/20 scenarios, 25/25 sims; 429s under bursts fall back safely (Update) |
 | Fallback chain / time budget | working | Groq skip bug fixed; real run asks both Groq models, then Gemini (Update, §5) |
 | Offline fallback | working | all-AI-down run → offline analyzer → HOLD in 0.2 s (§5) |
 | Ollama local backup | stub (in practice) | 36.6 s for one word; 60 s timeout > 30 s budget, never used (§5) |
@@ -383,8 +416,8 @@ The test suite checks these rules (`test_round2`, `test_family_calls`, `test_rev
 | Cost / latency metrics | working (approximate) | measured per request; Flash-Lite mispriced (§6) |
 | Link checker | partial | sandbox only; real URLs never fetched (§8) |
 | Ticket / QR scanner | working (synthetic) | OpenCV on generated images; tests (§8) |
-| Call guard | partial | number check and analysis work; live mic and Whisper paths unverified (§8) |
-| Inbox scanner | partial | works on demo/paste/upload; consent needs sign-in now, but is still global (§8) |
+| Call guard | working (browser mic unverified) | lookup, both-AI analysis, save (now signed-in), message, Whisper verified (Update, §8) |
+| Inbox scanner | working (consent global) | demo/paste/.eml verified; login-phishing gap fixed; consent needs sign-in (Update, §8) |
 | Gmail read-only reader | partial | `gmail.readonly`; mock-tested; one real run seen only in server log (§8) |
 | Guardian personas + linking | working | 5 seeded; staff-only add/relink; tests (§7) |
 | Weekly guardian report | partial | generated in-app; **no email delivery** despite UI text (§8) |

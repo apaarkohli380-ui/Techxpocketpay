@@ -11,6 +11,7 @@ Privacy and safety rules (enforced in code, not by the AI):
 How it works:
   1. Split the input into messages (email headers, WhatsApp-style "date - name: text" lines, or blank lines).
   2. CODE finds money requests (amounts, "send/pay/transfer", gift cards, fees, bank or card details, OTPs).
+     Messages with a link or an account threat ("wallet locked, log in here") are checked too.
   3. CODE scores warning signs (urgency, links, secrecy, "new number", impersonation, prizes, AI-directed text)
      and checks links in the sandbox.
   4. One AI call rates all flagged messages together and writes a short reason and tip for each.
@@ -56,6 +57,11 @@ DEMO_INBOX = [
 MONEY = re.compile(r"(\b(aed|dhs|dirhams?|usd|eur|gbp)\b|[$€£]\s?\d|\b\d+(\.\d+)?\s?(aed|dhs|dirhams?|k)\b|\bgift\s?card|"
                    r"\b(send|pay|transfer|wire|deposit|top\s?up|refund|fee|owe|lend|loan)\b|\bcard\s?number|\bcvv\b|\botp\b|"
                    r"\bbank\s?(details|account)|\bpassword\b)", re.I)
+# Account-takeover phishing often asks for no money at all ("your wallet is locked, log in here"), so a message is
+# also checked when it threatens the account or carries a link.
+ACCOUNT = re.compile(r"\b(locked|suspended|frozen|verify|confirm your|log ?in|sign ?in|reset your|your (account|wallet|balance))\b", re.I)
+LINK = re.compile(r"(https?://|www\.|\b[a-z0-9-]+\.(example|com|net|org|ae|io|ly|co|xyz|top|info)\b/?)", re.I)
+
 SIGNS = [  # pattern, points, label
     (r"\b(urgent|urgently|asap|hurry|immediately|now|today|within \d+|in the next \d+|last \d+|before .* gone|lose your)\b", 2, "pressure to act fast"),
     (r"\b(don'?t|do not|dont)\s+tell\b|\bkeep (this|it) (secret|between us)\b", 3, "asks you to keep it secret"),
@@ -188,13 +194,15 @@ def scan(messages, conn=None):
     messages = [m for m in (messages or []) if str(m.get("text", "")).strip()][:MAX_MESSAGES]
     results = []
     for i, m in enumerate(messages):
-        money = bool(MONEY.search(f"{m.get('subject', '')} {m.get('text', '')}"))
-        level, score, signs, links = _code_check(m) if money else ("low", 0, [], [])
+        whole = f"{m.get('subject', '')} {m.get('text', '')}"
+        money = bool(MONEY.search(whole))
+        checked = money or bool(ACCOUNT.search(whole)) or bool(LINK.search(whole))
+        level, score, signs, links = _code_check(m) if checked else ("low", 0, [], [])
         results.append({"i": i, "channel": m.get("channel", "pasted"), "sender": m.get("sender", "unknown"),
-                        "subject": m.get("subject", ""), "preview": m["text"][:220], "asks_for_money": money,
+                        "subject": m.get("subject", ""), "preview": m["text"][:220], "asks_for_money": money, "checked": checked,
                         "link": m.get("link"),
                         "code_level": level, "score": score, "signs": signs, "links": links})
-    flagged = sorted([r for r in results if r["asks_for_money"]],
+    flagged = sorted([r for r in results if r["checked"]],
                      key=lambda r: -r["score"])[:MAX_AI_MESSAGES]
     ai, provider = _ai_rate([messages[r["i"]] for r in flagged]) if flagged else ({}, None)
     for k, r in enumerate(flagged):
@@ -202,7 +210,7 @@ def scan(messages, conn=None):
         r["ai"] = a
         r["level"] = max(r["code_level"], a["risk"] if a else "low", key=ORDER.get)   # AI may raise, never lower
     for r in results:
-        r.setdefault("level", r["code_level"] if r["asks_for_money"] else "none")
+        r.setdefault("level", r["code_level"] if r["checked"] else "none")
         r.setdefault("ai", None)
     senders = {}
     for r in results:

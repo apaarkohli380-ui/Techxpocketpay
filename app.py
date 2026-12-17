@@ -780,6 +780,10 @@ def call_analyze():
             student = str(body.get("student") or "").lower()
             if not db.row(c, "SELECT handle FROM students WHERE handle=?", student):
                 return jsonify({"error": "Pick which student is on the call."}), 400
+            # saving a call messages the student, raises an alert and reports the number: the student only (or staff)
+            who = identity() or {}
+            if not (who.get("role") == "staff" or (who.get("role") == "student" and who.get("handle") == student)):
+                return jsonify({"error": f"Sign in as {student} to save this call and report the number."}), 403
             result["saved"] = call_guard.finish(c, student, info, result, body.get("duration_s"))
     finally:
         c.close()

@@ -127,6 +127,7 @@ def test_number_database_and_spoof_check():
 def test_scam_call_warns_the_student_and_reports_the_number(client):
     scam = ("Hello this is PocketPay security, your wallet is locked. Read me the code we just sent you right now "
             "or your account will be frozen. Do not tell your parents.")
+    client.post("/api/session", json={"role": "student", "handle": "@zara_k", "pin": PIN["student"]})
     r = client.post("/api/call/analyze", json={"transcript": scam, "number": "+971 50 111 2222", "student": "@zara_k",
                                                 "final": True, "duration_s": 25}).get_json()
     assert r["verdict"] == "SCAM" and r["categories"]["phishing"] and r["categories"]["pressure_tactics"]
@@ -141,6 +142,7 @@ def test_scam_call_warns_the_student_and_reports_the_number(client):
 
 def test_normal_call_is_safe_and_saves_no_transcript(client):
     real = "hey are you coming to football practice later, coach said bring your boots, dinner is at seven"
+    client.post("/api/session", json={"role": "student", "handle": "@aisha_s", "pin": PIN["student"]})
     r = client.post("/api/call/analyze", json={"transcript": real, "number": "+971 4 123 4567", "student": "@aisha_s",
                                                 "final": True, "duration_s": 20}).get_json()
     assert r["verdict"] == "SAFE"

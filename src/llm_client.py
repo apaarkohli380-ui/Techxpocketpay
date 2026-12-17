@@ -17,11 +17,16 @@ import socket
 import time
 from urllib.parse import urlparse
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 import config
 
 load_dotenv(config.BASE_DIR / ".env")
+# The AI keys in this project's .env win over any older key set for the whole Windows/user account
+# (load_dotenv never replaces a variable that is already set). Hosts with no .env keep their own settings.
+for _k, _v in dotenv_values(config.BASE_DIR / ".env").items():
+    if _k in ("GROQ_API_KEY", "GEMINI_API_KEY") and _v:
+        os.environ[_k] = _v
 _COOLDOWN = {}          # provider id -> time it failed
 COOLDOWN_SECONDS = 60
 MIN_CALL_SECONDS = 3          # don't start an AI call with less time than this left in the budget

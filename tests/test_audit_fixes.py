@@ -149,3 +149,29 @@ def test_the_call_timeout_is_cut_to_the_time_left(monkeypatch):
     monkeypatch.setattr(llm_client, "_ask", fake)
     llm_client.chat([{"role": "user", "content": "hi"}])
     assert timeouts[1] < timeouts[0] <= 30
+
+
+def test_saving_a_call_needs_that_student_signed_in(client):
+    body = {"number": "+971500000001", "transcript": "hi, are you coming to practice?", "final": True,
+            "student": "@aisha_s", "duration_s": 20}
+    r = client.post("/api/call/analyze", json=body)
+    assert r.status_code == 403 and "Sign in as @aisha_s" in r.get_json()["error"]
+    sign_in(client, "student", "@aisha_s")
+    assert client.post("/api/call/analyze", json=body).status_code == 200
+    live = client.post("/api/call/analyze", json={**body, "final": False})            # live checks stay open
+    assert live.status_code == 200
+
+
+def test_inbox_flags_login_phishing_that_asks_for_no_money():
+    from src.round3 import inbox_scan
+    inbox_scan.set_consent(True)
+    try:
+        msgs = inbox_scan.parse_text("From: PocketPay Support <help@pocketpay-secure.example>\nSubject: Account locked\n\n"
+                                     "Your wallet is locked. Verify now at http://pocketpay-secure.example/login "
+                                     "or lose your balance today.", "mail.eml")
+        r = inbox_scan.scan(msgs)["results"][0]
+        assert r["level"] in ("medium", "high") and "threatens your account" in r["signs"]
+        plain = inbox_scan.scan([{"sender": "Ms Rahman", "text": "The science fair is on Thursday."}])["results"][0]
+        assert plain["level"] == "none"
+    finally:
+        inbox_scan.set_consent(False)
