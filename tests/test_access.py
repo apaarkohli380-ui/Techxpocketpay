@@ -25,7 +25,9 @@ def sign_in(client, role, handle=None, pin=None):
 
 
 def held_payment(client, sender="@aisha_s", to="@lina_m", amount=45):
+    sign_in(client, "student", sender)                          # only the student may pay from their wallet
     r = client.post("/api/custom", json={"sender": sender, "recipient": to, "amount_aed": amount, "message": "my old calculator"})
+    client.post("/api/session", json={"role": None})            # then sign out again
     return r.get_json()["case"]
 
 
@@ -77,6 +79,7 @@ def test_rules_need_staff_and_changes_record_who(client):
 
 def test_agent_requests_are_rate_limited(client, monkeypatch):
     monkeypatch.setitem(config.RATE_LIMITS, "agent_per_min", 2)
+    sign_in(client, "student", "@aisha_s")
     codes = [client.post("/api/custom", json={"sender": "@aisha_s", "recipient": "@campus_canteen", "amount_aed": 5}).status_code
              for _ in range(3)]
     assert codes == [200, 200, 429]

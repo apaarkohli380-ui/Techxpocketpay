@@ -75,6 +75,26 @@ def need_staff():
     return None
 
 
+def need_payer(sender):
+    """A payment may only be sent from a wallet by that student (signed in), or by staff for testing."""
+    who = identity() or {}
+    if who.get("role") == "staff" or (who.get("role") == "student" and who.get("handle") == sender):
+        return None
+    msg = (f"Sign in as {sender} to pay from this wallet." if not who.get("role")
+           else f"Only {sender} (or staff) can pay from this wallet. You are signed in as "
+                f"{__import__('src.round3.access', fromlist=['x']).describe(who)}.")
+    return jsonify({"error": msg}), 403
+
+
+def may_see_case(c, case_id):
+    """Staff see every case; a student or guardian only the cases sent from that student's wallet."""
+    who = identity() or {}
+    if who.get("role") == "staff":
+        return True
+    row = db.row(c, "SELECT t.sender FROM cases c JOIN transactions t ON t.txn_id = c.txn_id WHERE c.case_id=?", case_id)
+    return bool(row and who.get("role") in ("student", "guardian") and who.get("handle") == row["sender"])
+
+
 @app.get("/api/session")
 def session_get():
     from src.round3 import access
@@ -131,7 +151,10 @@ def students():
 
 @app.post("/api/students")
 def add_student():
-    """Add a synthetic student account (handle, name, age, starting balance). Validated in src/students.py."""
+    """Add a synthetic student account (handle, name, age, starting balance). Staff only; validated in src/students.py."""
+    denied = need_staff()
+    if denied:
+        return denied
     from src import students as student_accounts
     out = student_accounts.add_student(request.get_json(force=True, silent=True))
     return jsonify(out), (400 if "error" in out else 200)
@@ -173,7 +196,11 @@ def rerun(txn_id):
 
 @app.post("/api/custom")
 def custom():
-    return jsonify(agent.submit_custom(request.get_json(force=True) or {}))
+    body = request.get_json(force=True, silent=True) or {}
+    denied = need_payer(str(body.get("sender") or "").strip().lower())
+    if denied:
+        return denied
+    return jsonify(agent.submit_custom(body))
 
 
 @app.post("/api/cases/<int:case_id>/<action>")
@@ -208,6 +235,9 @@ def case(case_id):
 @app.get("/api/export/<int:case_id>")
 def export(case_id):
     c = conn()
+    if not may_see_case(c, case_id):
+        c.close()
+        return jsonify({"error": "Sign in as staff, or as the student (or guardian) who sent this payment."}), 403
     v = agent.case_view(c, case_id)
     c.close()
     return Response(json.dumps(v, indent=2, default=str), mimetype="application/json",
@@ -216,12 +246,18 @@ def export(case_id):
 
 @app.post("/api/reset")
 def reset():
+    denied = need_staff()
+    if denied:
+        return denied
     seed.seed()
     return jsonify({"ok": True})
 
 
 @app.post("/api/demos/remove")
 def remove_demos():
+    denied = need_staff()
+    if denied:
+        return denied
     seed.remove_demos()
     return jsonify({"ok": True})
 
@@ -234,6 +270,9 @@ def buddy_route():
 
 @app.post("/api/run_all")
 def run_all():
+    denied = need_staff()                # it resets the demo data first
+    if denied:
+        return denied
     seed.seed(make_images=False)
     rows = []
     for s in seed.scenario_dicts():
@@ -434,6 +473,9 @@ def recipients_list():
 
 @app.post("/api/recipients")
 def recipients_add():
+    denied = need_staff()                # a new recipient's trust score and "verified" flag decide what clears
+    if denied:
+        return denied
     from src.round3 import recipients as rcp
     out = rcp.add_recipient(request.get_json(force=True, silent=True))
     return jsonify(out), (400 if "error" in out else 200)
@@ -441,6 +483,9 @@ def recipients_add():
 
 @app.get("/api/audit")
 def audit_json():
+    denied = need_staff()
+    if denied:
+        return denied
     from src.round3 import audit
     c = conn()
     rows = audit.lines(c, limit=min(int(request.args.get("limit", 50)), 500))
@@ -450,7 +495,10 @@ def audit_json():
 
 @app.get("/api/audit.csv")
 def audit_csv():
-    """Log evidence for the Round 3 submission: one line per request."""
+    """Log evidence for the Round 3 submission: one line per request. Staff only (it holds payment messages)."""
+    denied = need_staff()
+    if denied:
+        return denied
     from src.round3 import audit
     c = conn()
     body = audit.to_csv(audit.lines(c, limit=500))
@@ -487,7 +535,10 @@ def metrics():
 
 @app.post("/api/burst")
 def burst():
-    """Workload test: run 3-10 payments back to back, optionally with Groq switched off on purpose."""
+    """Workload test: run 3-10 payments back to back, optionally with Groq switched off on purpose. Staff only."""
+    denied = need_staff()
+    if denied:
+        return denied
     from src.round3 import burst as b
     body = request.get_json(force=True, silent=True) or {}
     return jsonify(b.run(size=body.get("size", 5), outage=bool(body.get("outage"))))
@@ -497,6 +548,9 @@ def burst():
 def outage():
     """Switch a simulated Groq outage on or off (for showing a handled failure live)."""
     if request.method == "POST":
+        denied = need_staff()
+        if denied:
+            return denied
         on = bool((request.get_json(force=True, silent=True) or {}).get("on"))
         if on:
             llm_client.SIMULATED_OUTAGE.update({"groq70", "groq8"})
@@ -539,10 +593,14 @@ def inbox_consent():
     from src.round3 import inbox_scan
     if request.method == "POST":
         body = request.get_json(force=True, silent=True) or {}
-        if not body.get("granted"):                     # switching it off also disconnects Gmail at once
+        who = identity() or {}
+        if body.get("granted") and who.get("role") not in ("student", "staff"):
+            return jsonify({"error": "Sign in as a student to give permission for inbox scanning."}), 403
+        if not body.get("granted"):                     # anyone may switch it OFF; that also disconnects Gmail
             from src.round3 import gmail_reader
             gmail_reader.disconnect()
-        return jsonify(inbox_scan.set_consent(bool(body.get("granted")), by=body.get("by", "student")))
+        from src.round3 import access
+        return jsonify(inbox_scan.set_consent(bool(body.get("granted")), by=access.describe(who)))
     return jsonify(inbox_scan.get_consent())
 
 
@@ -757,16 +815,23 @@ def messages():
 
 @app.get("/api/calls")
 def calls_list():
-    """Recent checked calls (summaries only) for the call guard page."""
+    """Recent checked calls (summaries only) for the call guard page: staff see all, a student their own."""
+    who = identity() or {}
+    if who.get("role") not in ("student", "guardian", "staff"):
+        return jsonify([])
     c = conn()
-    rows = db.rows(c, "SELECT id, ts, student_handle, number, duration_s, verdict, categories, summary FROM calls "
-                      "ORDER BY id DESC LIMIT 10")
+    sql = "SELECT id, ts, student_handle, number, duration_s, verdict, categories, summary FROM calls {} ORDER BY id DESC LIMIT 10"
+    rows = (db.rows(c, sql.format("")) if who["role"] == "staff"
+            else db.rows(c, sql.format("WHERE student_handle=?"), who.get("handle")))
     c.close()
     return jsonify(rows)
 
 
 @app.post("/api/ai_mode")
 def ai_mode():
+    denied = need_staff()
+    if denied:
+        return denied
     mode = (request.get_json(force=True) or {}).get("mode")
     if mode in ("chain", "smart", "council"):
         config.AI["mode"] = mode

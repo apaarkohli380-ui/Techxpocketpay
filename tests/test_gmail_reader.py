@@ -99,5 +99,5 @@ def test_connect_needs_consent_and_this_computer(client):
 def test_switching_consent_off_disconnects(client, monkeypatch):
     monkeypatch.setattr(gmail_reader, "_creds", object())
     monkeypatch.setattr(gmail_reader, "disconnect", lambda: setattr(gmail_reader, "_creds", None) or {})
-    client.post("/api/inbox/consent", json={"granted": False})
+    client.post("/api/inbox/consent", json={"granted": False})      # switching OFF needs no sign-in
     assert gmail_reader._creds is None

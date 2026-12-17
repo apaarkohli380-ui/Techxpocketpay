@@ -24,6 +24,7 @@ import config
 load_dotenv(config.BASE_DIR / ".env")
 _COOLDOWN = {}          # provider id -> time it failed
 COOLDOWN_SECONDS = 60
+MIN_CALL_SECONDS = 3          # don't start an AI call with less time than this left in the budget
 
 # Round 3 "show one failure on purpose": provider ids in this set fail instantly, as if they were down.
 # Set from the dashboard (Settings -> Simulate Groq outage). The agent must recover with the next provider.
@@ -142,15 +143,18 @@ def chat(messages, log=None):
         if time.time() - _COOLDOWN.get(p["id"], 0) < COOLDOWN_SECONDS and p["id"] not in SIMULATED_OUTAGE:
             continue
         left = budget - (time.time() - t0)
-        if p["timeout"] > left:
-            # One slow call must not freeze the agent: a provider that may need longer than the time left
-            # (e.g. the local model, up to 60 s) is skipped, and the next option is used straight away.
+        # One slow call must not freeze the agent. A provider that can need longer than the WHOLE budget
+        # (e.g. the local model, up to 60 s) is skipped, and so is any provider once too little time is left.
+        # Others run with their timeout cut to the time left. (Comparing a provider's timeout with the time
+        # left used to skip Groq every time: its 30 s timeout is never below the 29.99 s left of a 30 s budget.)
+        if p["timeout"] > budget or left < MIN_CALL_SECONDS:
             if log:
-                log(f"{p['name']} skipped: it can take up to {p['timeout']} s, but only {max(0, left):.0f} s of the "
-                    f"{budget} s AI time budget are left")
+                why = (f"it can take up to {p['timeout']} s, more than the whole {budget:g} s AI time budget"
+                       if p["timeout"] > budget else f"only {max(0, left):.0f} s of the {budget:g} s AI time budget are left")
+                log(f"{p['name']} skipped: {why}")
             _note_failure(p["id"], "skipped: too slow for the time budget")
             continue
-        text, err = _ask(p, messages)
+        text, err = _ask(p, messages, timeout=min(p["timeout"], left))
         if text is not None:
             return text, p["name"]
         if log:
@@ -158,7 +162,7 @@ def chat(messages, log=None):
     return None, None
 
 
-def _ask(p, messages):
+def _ask(p, messages, timeout=None):
     """Try the provider's main model, then its backup models (e.g. Gemini Flash -> Flash-Lite).
     Returns (text, None) or (None, error_name). A provider only 'cools down' if every model failed."""
     from openai import OpenAI
@@ -169,7 +173,7 @@ def _ask(p, messages):
     for model in [p["model"]] + list(p.get("fallback_models", [])):
         for attempt in (1, 2):                   # limited retries: one retry, only for temporary errors
             try:
-                client = OpenAI(base_url=p["url"], api_key=p["key"], max_retries=0, timeout=p["timeout"])
+                client = OpenAI(base_url=p["url"], api_key=p["key"], max_retries=0, timeout=timeout or p["timeout"])
                 reply = client.chat.completions.create(model=model, messages=messages, temperature=0.1,
                                                        max_tokens=p.get("max_tokens", 500), extra_body=p.get("extra"))
                 _COOLDOWN.pop(p["id"], None)

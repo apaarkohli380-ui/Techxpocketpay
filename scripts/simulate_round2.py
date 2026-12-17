@@ -48,6 +48,7 @@ def sign_in(role, handle=None):
 
 
 def pay(to, amt, msg="", sender="@aisha_s"):
+    sign_in("student", sender)                    # only the student may pay from their own wallet
     return call("/api/custom", {"sender": sender, "recipient": to, "amount_aed": amt, "message": msg})
 
 
@@ -234,6 +235,7 @@ SIMS = [
 if __name__ == "__main__":
     passed, rows = 0, []
     for i, (cb, name, fn) in enumerate(SIMS, 1):
+        sign_in("staff")                          # resetting the demo data is staff only
         call("/api/reset", {})
         t = time.time()
         try:
@@ -246,6 +248,7 @@ if __name__ == "__main__":
         print(f"{i:2}. {'PASS' if ok else 'FAIL'}  {cb}  {name}  ({time.time() - t:.1f}s)")
         if not ok:
             print(f"      expected {want}\n      got      {got}")
+    sign_in("staff")
     call("/api/reset", {})
     print(f"\n{passed}/{len(SIMS)} simulations passed")
     with open("simulation_results.json", "w", encoding="utf-8") as fh:

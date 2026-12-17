@@ -48,12 +48,25 @@ const iconURL = (n) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns
 const ico = (n, big) => `<span class="ico ${big ? "big" : ""}" style='--m:${iconURL(n)}'></span>`;
 function paintIcons(root = document) { $$(".ico[data-i]", root).forEach((el) => el.style.setProperty("--m", iconURL(el.dataset.i))); }
 
+// The server checks who may do what. In the demo, the app signs in with the right role first (using the demo
+// PINs) so one-click demos still work; with SHOW_DEMO_PINS off, the person has to sign in themselves.
+const STAFF_ONLY = ["/api/reset", "/api/demos/remove", "/api/run_all", "/api/burst", "/api/settings/outage",
+  "/api/ai_mode", "/api/recipients", "/api/students"];
+async function signInFor(path, body) {
+  try {
+    if (path === "/api/custom" && body?.sender && _who?.role !== "staff") await ensureRole("student", body.sender);
+    else if (STAFF_ONLY.includes(path)) await ensureRole("staff");
+  } catch (e) { /* no demo PINs: the server's answer explains what to sign in as */ }
+}
 async function api(path, opts = {}) {
+  const post = opts.body !== undefined || (opts.method || "GET").toUpperCase() === "POST";
+  if (post && !(opts.body instanceof FormData)) await signInFor(path, opts.body);
   const res = await fetch(path, opts.body && !(opts.body instanceof FormData)
     ? { method: "POST", headers: { "Content-Type": "application/json" }, ...opts, body: JSON.stringify(opts.body) }
     : opts);
   const data = await res.json();
   if (res.status === 429 && typeof toast === "function") toast(data.error || "Too many requests. Please wait a moment.");
+  if (res.status === 403 && data.error && typeof toast === "function") toast(data.error);
   return data;
 }
 function toast(msg) {
@@ -1218,7 +1231,7 @@ async function loadStaffExtras() {
     <div class="kv"><span>Requests that recovered from an AI failure</span><b>${n(m.recovered_from_failures, 0)}</b></div>
     <p class="hint">Measured from the last ${n(m.requests_measured, 0)} real requests (${n(m.requests_with_ai, 0)} used the AI). Free tiers cover a pilot; prices are in config.py.</p>`
     : `<p class="hint">Run a few payments first: these numbers are measured from real runs.</p>`;
-  $("#auditBox").innerHTML = audit.length ? `<div class="audit-lines">${audit.map((a) =>
+  $("#auditBox").innerHTML = !Array.isArray(audit) ? `<p class="hint">Sign in as staff to see the audit trail.</p>` : audit.length ? `<div class="audit-lines">${audit.map((a) =>
     `<div class="al ${a.input_check !== "OK" ? "blocked" : ""}"><span class="t">${esc(a.time ? new Date(a.time).toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "")}</span><span class="id">#${esc(a.case_id)}</span>
       <span class="in" title="${esc(a.input)}">${esc(a.input)}</span><span class="ck">${esc(a.input_check === "OK" ? "input OK" : "BLOCKED")}</span>
       <span class="dec"><span class="pill ${esc(a.state)}">${esc(SHORT[a.state] || a.state)}</span></span><span class="ap">${esc(a.approver)}</span></div>`).join("")}</div>`
